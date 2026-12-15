@@ -20,8 +20,8 @@ export class RealtimeWatcher {
     store,
     browserManager,
     workflows,
-    homeUrl = 'https://www.facebook.com/',
-    pollIntervalMs = 500,
+    homeUrl = 'https://www.facebook.com/notifications',
+    pollIntervalMs = 1000,
     now = Date.now,
   }) {
     this.store = store;
@@ -115,18 +115,47 @@ export class RealtimeWatcher {
     });
   }
 
+  async _scanNotificationsPageDom(accountId, page) {
+    try {
+      const items = await page.evaluate(() => {
+        const links = Array.from(document.querySelectorAll('a[href*="/groups/"]'));
+        return links
+          .map((a) => ({
+            href: new URL(a.getAttribute('href') || '', location.href).toString(),
+            text: (a.innerText || '').trim(),
+          }))
+          .filter(
+            (x) =>
+              x.href.includes('notif_t=group_comment') ||
+              (x.href.includes('comment_id=') && /bình luận|comment/i.test(x.text))
+          )
+          .slice(0, 12);
+      });
+      let dispatched = 0;
+      for (const item of items) {
+        if (this._dispatchRealtimeNotif(accountId, item)) dispatched += 1;
+      }
+      return dispatched;
+    } catch {
+      return 0;
+    }
+  }
+
   async _triggerBellCheck(accountId, page, reason) {
     if (this._inFlightBellScan.has(accountId)) return;
     this._inFlightBellScan.add(accountId);
-    this.store.addLog({
-      level: 'info',
-      accountId,
-      flow: 'reply',
-      message: `Real-time: Phát hiện ${reason}, đang đọc nhanh bảng thông báo...`,
-    });
     try {
-      const fastCount = await this._readInPageBellDropdown(accountId, page);
+      let fastCount = await this._scanNotificationsPageDom(accountId, page);
       if (fastCount === 0) {
+        fastCount = await this._readInPageBellDropdown(accountId, page);
+      }
+      if (fastCount === 0 && !page.url().includes('/notifications')) {
+        this.store.addLog({
+          level: 'info',
+          accountId,
+          flow: 'reply',
+          message: `Real-time: Phát hiện ${reason}, đang kiểm tra trang thông báo...`,
+        });
         await this.workflows.runNotificationAndReplyScan({ includeFallback: false });
       }
     } catch {
@@ -269,11 +298,14 @@ export class RealtimeWatcher {
           level: 'info',
           accountId,
           flow: 'reply',
-          message: `Real-time: Đang mở sẵn tab Facebook lắng nghe bình luận mới cho "${acc?.name || accountId}".`,
+          message: `Real-time: Đang mở sẵn trang Thông báo Facebook cho "${acc?.name || accountId}" (tự kiểm tra mỗi ${settings.notificationScanIntervalMinutes || 1} phút + bắt thông báo tức thì).`,
         });
-        // Check existing unread notifications once on startup via warm in-page bell dropdown
+        // Scan notifications immediately on startup
         this._lastPeriodicBellAt.set(accountId, this.now());
-        await this._readInPageBellDropdown(accountId, entry.watcherPage);
+        const foundInit = await this._scanNotificationsPageDom(accountId, entry.watcherPage);
+        if (foundInit === 0) {
+          await this._readInPageBellDropdown(accountId, entry.watcherPage);
+        }
       }
     } catch (err) {
       if (err instanceof ProfileLockedError) return;
@@ -379,12 +411,26 @@ export class RealtimeWatcher {
       return;
     }
 
-    // Periodic warm in-page bell check (guarantees no missed notifications even if window is minimized or 20+ unread)
+    // Periodic reliable refresh of the already-open /notifications tab (every notificationScanIntervalMinutes, default 1m)
     const periodicMs = Math.max(1, Number(settings.notificationScanIntervalMinutes) || 1) * 60_000;
     const lastPeriodic = this._lastPeriodicBellAt.get(accountId) || 0;
     if (!handledToast && !this._inFlightBellScan.has(accountId) && this.now() - lastPeriodic >= periodicMs) {
       this._lastPeriodicBellAt.set(accountId, this.now());
-      await this._readInPageBellDropdown(accountId, page);
+      this._inFlightBellScan.add(accountId);
+      try {
+        if (page.url().includes('/notifications')) {
+          await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+          await page
+            .waitForSelector('a[href*="notif_t=group_comment"], a[href*="/groups/"]', { timeout: 3500 })
+            .catch(() => {});
+        }
+        const found = await this._scanNotificationsPageDom(accountId, page);
+        if (found === 0) {
+          await this._readInPageBellDropdown(accountId, page);
+        }
+      } finally {
+        this._inFlightBellScan.delete(accountId);
+      }
     }
   }
 }
