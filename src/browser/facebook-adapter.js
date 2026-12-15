@@ -1,0 +1,314 @@
+import { normalizeGroupUrl, normalizeProfileUrl, normalizeText } from '../core/normalize.js';
+import { CheckpointError } from './browser-manager.js';
+import { FB_SELECTORS } from './selectors.js';
+
+async function firstVisible(root, selectors, timeout = 2500) {
+  for (const sel of selectors) {
+    const loc = root.locator(sel).first();
+    try {
+      if (await loc.isVisible({ timeout })) {
+        return loc;
+      }
+    } catch {
+      // try next selector
+    }
+  }
+  return null;
+}
+
+/**
+ * Verifies the Facebook page is not gated by login, checkpoint, or CAPTCHA.
+ * @param {import('playwright-core').Page} page
+ */
+export async function assertAuthenticated(page) {
+  const url = page.url();
+  if (/\/checkpoint/i.test(url)) {
+    throw new CheckpointError('Facebook yêu cầu kiểm tra bảo mật (checkpoint)', 'CHECKPOINT');
+  }
+  if (/\/login/i.test(url)) {
+    throw new CheckpointError('Tài khoản Facebook đã bị đăng xuất', 'LOGGED_OUT');
+  }
+
+  for (const sel of FB_SELECTORS.loginForm) {
+    const count = await page.locator(sel).count().catch(() => 0);
+    if (count > 0) {
+      throw new CheckpointError('Tài khoản Facebook chưa đăng nhập hoặc đã hết phiên', 'LOGGED_OUT');
+    }
+  }
+
+  const bodyText = await page.locator('body').innerText().catch(() => '');
+  if (FB_SELECTORS.checkpointTextRe.test(bodyText)) {
+    throw new CheckpointError('Phát hiện màn hình xác minh / CAPTCHA của Facebook', 'CHECKPOINT');
+  }
+}
+
+/**
+ * Encapsulates Facebook DOM interactions behind a single replaceable adapter.
+ */
+export class FacebookAdapter {
+  /**
+   * @param {import('./browser-manager.js').BrowserManager} browserManager
+   */
+  constructor(browserManager) {
+    this.browserManager = browserManager;
+  }
+
+  async detectProfileIdentity(page) {
+    const identity = await page.evaluate(() => {
+      const links = Array.from(document.querySelectorAll('a[href]'));
+      for (const a of links) {
+        const href = a.getAttribute('href') || '';
+        const label = (a.getAttribute('aria-label') || a.innerText || '').trim();
+        if ((/profile\.php\?id=\d+/i.test(href) || /^https:\/\/(www\.)?facebook\.com\/[a-z0-9.]+$/i.test(href)) && label) {
+          return { href, label };
+        }
+      }
+      return { href: '', label: '' };
+    });
+    return {
+      fbProfileName: identity.label || '',
+      fbProfileUrl: normalizeProfileUrl(identity.href) || '',
+    };
+  }
+
+  async checkSession(accountId, headless = false) {
+    try {
+      return await this.browserManager.withAccountPage(accountId, { headless }, async (page) => {
+        await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded' });
+        await page.waitForTimeout(1200);
+        await assertAuthenticated(page);
+        const identity = await this.detectProfileIdentity(page);
+        return { ok: true, ...identity };
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        errorCode: err.code || 'ERROR',
+        message: err.message,
+      };
+    }
+  }
+
+  async postDiscussionToGroup(page, groupUrl, text) {
+    let capturedPostUrl = '';
+    const onResponse = async (res) => {
+      try {
+        const u = res.url();
+        if (u.includes('/api/graphql') && res.status() === 200) {
+          const body = await res.text();
+          const match = body.match(/"permalink_url"\s*:\s*"([^"]+)"/);
+          if (match && match[1]) {
+            capturedPostUrl = match[1].replace(/\\\//g, '/');
+          }
+        }
+      } catch {
+        // ignore non-text responses
+      }
+    };
+    page.on('response', onResponse);
+
+    try {
+      await page.goto(groupUrl, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(500);
+      await assertAuthenticated(page);
+
+      const discussionTab = await firstVisible(page, FB_SELECTORS.startDiscussionTab, 1200);
+      if (discussionTab) {
+        await discussionTab.click();
+        await page.waitForTimeout(400);
+      }
+
+      const composerBtn = await firstVisible(page, FB_SELECTORS.composerTrigger, 2000);
+      if (!composerBtn) {
+        const hasBuySell = await firstVisible(page, FB_SELECTORS.buySellTab, 800);
+        if (hasBuySell && !discussionTab) {
+          return {
+            status: 'SKIPPED_NO_DISCUSSION',
+            reason: 'Nhóm không hỗ trợ đăng bài thảo luận chữ',
+          };
+        }
+        throw new Error('Không tìm thấy khung đăng bài trong nhóm');
+      }
+
+      await composerBtn.click();
+      await page.waitForTimeout(400);
+
+      const textbox = await firstVisible(page, FB_SELECTORS.composerTextbox, 4000);
+      if (!textbox) {
+        throw new Error('Không mở được ô nhập nội dung bài viết');
+      }
+      await textbox.click();
+      await textbox.fill(text);
+      await page.waitForTimeout(300);
+
+      const submitBtn = await firstVisible(page, FB_SELECTORS.postSubmitButton, 3000);
+      if (!submitBtn) {
+        throw new Error('Không tìm thấy nút Đăng bài');
+      }
+      await submitBtn.click();
+      await page.waitForTimeout(1200);
+
+      const bodyText = await page.locator('body').innerText().catch(() => '');
+      if (FB_SELECTORS.pendingApprovalRe.test(bodyText)) {
+        return {
+          status: 'PENDING_APPROVAL',
+          reason: 'Bài viết đang chờ quản trị viên phê duyệt',
+        };
+      }
+
+      if (!capturedPostUrl) {
+        const groupSlug = (normalizeGroupUrl(groupUrl) || groupUrl).split('/groups/')[1] || '';
+        const foundHref = await page.evaluate((slug) => {
+          const links = Array.from(document.querySelectorAll('a[href*="/posts/"], a[href*="permalink"]'));
+          for (const a of links) {
+            const href = a.getAttribute('href') || '';
+            if (!slug || href.includes(slug)) {
+              return href;
+            }
+          }
+          return '';
+        }, groupSlug);
+        if (foundHref) {
+          capturedPostUrl = new URL(foundHref, page.url()).toString();
+        }
+      }
+
+      return {
+        status: 'TRACKED',
+        postUrl: capturedPostUrl || groupUrl,
+      };
+    } finally {
+      page.off('response', onResponse);
+    }
+  }
+
+  async scanNotifications(page, baseUrl = 'https://www.facebook.com') {
+    if (!page.url().includes('/notifications')) {
+      await page.goto(`${baseUrl}/notifications`, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(500);
+    }
+    await assertAuthenticated(page);
+
+    const items = await page.evaluate(() => {
+      const links = Array.from(document.querySelectorAll('a[href]'));
+      return links
+        .map((a) => ({
+          href: a.getAttribute('href') || '',
+          text: (a.innerText || '').trim(),
+        }))
+        .filter((item) => item.href && item.text && (item.href.includes('/groups/') || item.href.includes('posts/')));
+    });
+
+    const commentNotifications = [];
+    const approvalNotifications = [];
+    for (const item of items) {
+      const fullHref = new URL(item.href, page.url()).toString();
+      if (FB_SELECTORS.notifApprovalRe.test(item.text)) {
+        approvalNotifications.push({ href: fullHref, text: item.text });
+      } else if (FB_SELECTORS.notifCommentRe.test(item.text)) {
+        commentNotifications.push({ href: fullHref, text: item.text });
+      }
+    }
+    return { commentNotifications, approvalNotifications };
+  }
+
+  async extractPostComments(page, postUrl) {
+    await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(500);
+    await assertAuthenticated(page);
+
+    const filterBtn = await firstVisible(page, FB_SELECTORS.commentFilterButton, 1000);
+    if (filterBtn) {
+      await filterBtn.click().catch(() => {});
+      const allOpt = await firstVisible(page, FB_SELECTORS.allCommentsOption, 1000);
+      if (allOpt) await allOpt.click().catch(() => {});
+      await page.waitForTimeout(400);
+    }
+
+    return page.evaluate(() => {
+      const articles = Array.from(document.querySelectorAll('[role="article"]'));
+      return articles
+        .map((el) => {
+          const cid = el.getAttribute('data-comment-id') || '';
+          const authorLink = el.querySelector('a[href]');
+          const authorName = (authorLink?.innerText || '').trim();
+          const authorUrl = authorLink?.getAttribute('href') || '';
+          const textNode = el.querySelector('[data-comment-text], [dir="auto"]');
+          const text = (textNode?.innerText || '').trim();
+          const nestedCount = el.querySelectorAll('[role="article"]').length;
+          return {
+            commentId: cid,
+            authorName,
+            authorUrl,
+            text,
+            alreadyRepliedInDom: nestedCount > 0,
+          };
+        })
+        .filter((c) => c.authorName || c.text);
+    });
+  }
+
+  async replyToComment(page, postUrl, targetComment, replyText) {
+    if (!page.url().includes(postUrl)) {
+      await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(500);
+    }
+    await assertAuthenticated(page);
+
+    const articles = page.locator(FB_SELECTORS.commentArticle);
+    const count = await articles.count();
+    for (let i = 0; i < count; i++) {
+      const art = articles.nth(i);
+      const cid = await art.getAttribute('data-comment-id').catch(() => '');
+      const fullText = normalizeText(await art.innerText().catch(() => ''));
+      const matched =
+        (targetComment.commentId && cid === targetComment.commentId) ||
+        (fullText.includes(normalizeText(targetComment.authorName)) &&
+          fullText.includes(normalizeText(targetComment.text).slice(0, 24)));
+
+      if (!matched) continue;
+
+      const replyBtn = await firstVisible(art, FB_SELECTORS.replyButton, 1500);
+      if (!replyBtn) continue;
+      await replyBtn.click();
+      await page.waitForTimeout(300);
+
+      const box = art.locator('[role="textbox"][contenteditable="true"]').first();
+      await box.waitFor({ state: 'visible', timeout: 3000 });
+      await box.fill(replyText);
+
+      const sendBtn = art.locator('button:has-text("Gửi"), button:has-text("Send"), [aria-label="Gửi"]').first();
+      if (await sendBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+        await sendBtn.click();
+      } else {
+        await box.press('Enter');
+      }
+      await page.waitForTimeout(600);
+      return true;
+    }
+    return false;
+  }
+
+  async bumpPost(page, postUrl, bumpText) {
+    await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(500);
+    await assertAuthenticated(page);
+
+    const box = await firstVisible(page, FB_SELECTORS.mainCommentBox, 3000);
+    if (!box) return false;
+
+    await box.click();
+    await box.fill(bumpText);
+
+    const sendBtn = page
+      .locator('[data-testid="comment-box-main"] button:has-text("Gửi"), [data-testid="comment-box-main"] button:has-text("Send")')
+      .first();
+    if (await sendBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+      await sendBtn.click();
+    } else {
+      await box.press('Enter');
+    }
+    await page.waitForTimeout(600);
+    return true;
+  }
+}

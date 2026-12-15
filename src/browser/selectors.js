@@ -1,0 +1,62 @@
+export const FB_SELECTORS = {
+  loginForm: ['input[name="email"]', 'input[name="pass"]', 'form[action*="login"]'],
+  checkpointTextRe: /kiểm tra bảo mật|xác nhận danh tính|tài khoản của bạn đã bị khóa|security check|confirm your identity|enter login code|captcha|verify you are human/i,
+  startDiscussionTab: [
+    '[role="tab"]:has-text("Bắt đầu thảo luận")',
+    '[role="tab"]:has-text("Thảo luận")',
+    '[role="tab"]:has-text("Start a discussion")',
+    '[role="tab"]:has-text("Discussion")',
+    'button:has-text("Bắt đầu thảo luận")',
+    'button:has-text("Start a discussion")',
+  ],
+  buySellTab: [
+    '[role="tab"]:has-text("Bán gì đó")',
+    '[role="tab"]:has-text("Sell something")',
+  ],
+  composerTrigger: [
+    '[role="button"]:has-text("Bạn viết gì đi")',
+    '[role="button"]:has-text("Write something")',
+    '[role="button"]:has-text("Tạo bài viết")',
+    '[role="button"]:has-text("Create a post")',
+  ],
+  composerTextbox: [
+    '[role="dialog"] [role="textbox"][contenteditable="true"]',
+    '[role="textbox"][aria-label*="Tạo bài viết"]',
+    '[role="textbox"][aria-label*="Write something"]',
+    '[role="textbox"][aria-label*="Create a public post"]',
+  ],
+  postSubmitButton: [
+    '[role="dialog"] [role="button"]:has-text("Đăng")',
+    '[role="dialog"] button:has-text("Đăng")',
+    '[role="dialog"] [role="button"]:has-text("Post")',
+    '[role="dialog"] button:has-text("Post")',
+  ],
+  pendingApprovalRe: /chờ quản trị viên phê duyệt|đang chờ phê duyệt|pending admin approval|pending approval|awaiting approval/i,
+  commentFilterButton: [
+    '[role="button"]:has-text("Phù hợp nhất")',
+    '[role="button"]:has-text("Most relevant")',
+    '[role="button"]:has-text("Bình luận hàng đầu")',
+    '[role="button"]:has-text("Top comments")',
+  ],
+  allCommentsOption: [
+    '[role="menuitem"]:has-text("Tất cả bình luận")',
+    '[role="menuitem"]:has-text("All comments")',
+    '[role="menuitem"]:has-text("Mới nhất")',
+    '[role="menuitem"]:has-text("Newest")',
+  ],
+  commentArticle: '[role="article"]',
+  replyButton: [
+    '[role="button"]:has-text("Phản hồi")',
+    'button:has-text("Phản hồi")',
+    '[role="button"]:has-text("Reply")',
+    'button:has-text("Reply")',
+  ],
+  mainCommentBox: [
+    '[data-testid="comment-box-main"] [role="textbox"][contenteditable="true"]',
+    '[role="textbox"][aria-label*="Viết bình luận"]',
+    '[role="textbox"][aria-label*="Write a comment"]',
+    '[role="textbox"][aria-label*="Write an answer"]',
+  ],
+  notifCommentRe: /đã bình luận|bình luận về bài viết|commented on your post|replied to a comment|mentioned you in a comment/i,
+  notifApprovalRe: /đã phê duyệt bài viết|đã duyệt bài viết|approved your post/i,
+};
