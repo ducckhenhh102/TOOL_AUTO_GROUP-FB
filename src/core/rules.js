@@ -1,0 +1,166 @@
+import { buildCommentFingerprint, normalizeProfileUrl, normalizeText } from './normalize.js';
+
+/**
+ * Checks if a comment belongs to any of the user's configured Facebook accounts.
+ * @param {{ authorUrl?: string, authorName?: string }} comment
+ * @param {Array<{ fbProfileUrl?: string, fbProfileName?: string }>} ownAccounts
+ * @returns {boolean}
+ */
+export function isOwnComment(comment, ownAccounts = []) {
+  const commentUrl = normalizeProfileUrl(comment?.authorUrl || '');
+  const commentName = normalizeText(comment?.authorName || '');
+
+  for (const acc of ownAccounts) {
+    const accUrl = normalizeProfileUrl(acc?.fbProfileUrl || '');
+    if (commentUrl && accUrl && commentUrl.toLowerCase() === accUrl.toLowerCase()) {
+      return true;
+    }
+    const accName = normalizeText(acc?.fbProfileName || '');
+    if (!commentUrl && commentName && accName && commentName === accName) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Decides whether a comment should receive an automated reply.
+ * @param {{ commentId?: string, authorUrl?: string, authorName?: string, text: string, alreadyRepliedInDom?: boolean }} comment
+ * @param {string} postId
+ * @param {Array<{ fbProfileUrl?: string, fbProfileName?: string }>} ownAccounts
+ * @param {Set<string>} repliedKeys
+ * @returns {{ reply: boolean, key: string, reason: string }}
+ */
+export function shouldReplyToComment(comment, postId, ownAccounts, repliedKeys) {
+  const key = comment?.commentId
+    ? String(comment.commentId)
+    : buildCommentFingerprint(postId, comment?.authorUrl || comment?.authorName || '', comment?.text || '');
+
+  if (isOwnComment(comment, ownAccounts)) {
+    return { reply: false, key, reason: 'own_account' };
+  }
+  if (comment?.alreadyRepliedInDom) {
+    return { reply: false, key, reason: 'replied_in_dom' };
+  }
+  if (repliedKeys && repliedKeys.has(key)) {
+    return { reply: false, key, reason: 'already_replied' };
+  }
+  if (!normalizeText(comment?.text || '')) {
+    return { reply: false, key, reason: 'empty_comment' };
+  }
+  return { reply: true, key, reason: 'eligible' };
+}
+
+/**
+ * Selects enabled groups assigned to `accountId` not yet completed for `(dateKey, slot)`, shuffled.
+ * @param {Array<object>} groups
+ * @param {string} accountId
+ * @param {string} dateKey
+ * @param {string} slot
+ * @param {Set<string>} completedKeys
+ * @param {() => number} [rng]
+ * @returns {Array<object>}
+ */
+export function selectDueGroupsForSlot(groups, accountId, dateKey, slot, completedKeys, rng = Math.random) {
+  const due = (groups || []).filter((g) => {
+    if (!g || g.enabled === false) return false;
+    if (g.accountId !== accountId) return false;
+    const key = `${g.id}:${dateKey}:${slot}`;
+    return !(completedKeys && completedKeys.has(key));
+  });
+
+  const copy = [...due];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/**
+ * Selects at most 1 eligible post to bump for a group on `dateKey` (within 24h, idle >= 6h).
+ * @param {Array<object>} posts
+ * @param {string} groupId
+ * @param {string} dateKey
+ * @param {Set<string>} bumpedGroupDateKeys
+ * @param {number} nowMs
+ * @param {{ bumpWindowHours: number, bumpIdleHours: number, maxBumpsPerPost: number }} settings
+ * @returns {object | null}
+ */
+export function selectBumpCandidateForGroup(posts, groupId, dateKey, bumpedGroupDateKeys, nowMs, settings) {
+  if (bumpedGroupDateKeys && bumpedGroupDateKeys.has(`${groupId}:${dateKey}`)) {
+    return null;
+  }
+  const windowMs = (settings?.bumpWindowHours ?? 24) * 3600_000;
+  const idleMs = (settings?.bumpIdleHours ?? 6) * 3600_000;
+  const maxBumps = settings?.maxBumpsPerPost ?? 1;
+
+  const candidates = (posts || [])
+    .filter((p) => {
+      if (!p || p.groupId !== groupId) return false;
+      if (p.status !== 'TRACKED' || p.bumpEnabled === false) return false;
+      if ((p.bumpCount || 0) >= maxBumps) return false;
+      const ageMs = nowMs - (p.createdAt || 0);
+      if (ageMs < 0 || ageMs > windowMs) return false;
+      const lastActivity = Math.max(p.createdAt || 0, p.lastBumpedAt || 0, p.lastCustomerCommentAt || 0);
+      return nowMs - lastActivity >= idleMs;
+    })
+    .sort((a, b) => {
+      const actA = Math.max(a.createdAt || 0, a.lastBumpedAt || 0, a.lastCustomerCommentAt || 0);
+      const actB = Math.max(b.createdAt || 0, b.lastBumpedAt || 0, b.lastCustomerCommentAt || 0);
+      return actA - actB;
+    });
+
+  return candidates[0] || null;
+}
+
+/**
+ * Selects up to 2 newest tracked posts per group within `trackWindowDays` due for tiered fallback scan.
+ * @param {Array<object>} posts
+ * @param {number} nowMs
+ * @param {{ trackWindowDays: number, fallbackRecentIntervalMinutes: number, fallbackOlderIntervalMinutes: number }} settings
+ * @returns {Array<object>}
+ */
+export function selectFallbackSweepPosts(posts, nowMs, settings) {
+  const trackWindowMs = (settings?.trackWindowDays ?? 7) * 24 * 3600_000;
+  const recentCutoffMs = 48 * 3600_000;
+  const recentIntervalMs = (settings?.fallbackRecentIntervalMinutes ?? 60) * 60_000;
+  const olderIntervalMs = (settings?.fallbackOlderIntervalMinutes ?? 240) * 60_000;
+
+  const byGroup = new Map();
+  for (const post of posts || []) {
+    if (!post || post.status !== 'TRACKED') continue;
+    if (nowMs - (post.createdAt || 0) > trackWindowMs) continue;
+    const list = byGroup.get(post.groupId) || [];
+    list.push(post);
+    byGroup.set(post.groupId, list);
+  }
+
+  const due = [];
+  for (const list of byGroup.values()) {
+    list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    for (const post of list.slice(0, 2)) {
+      const ageMs = nowMs - (post.createdAt || 0);
+      const requiredInterval = ageMs <= recentCutoffMs ? recentIntervalMs : olderIntervalMs;
+      if (nowMs - (post.lastScannedAt || 0) >= requiredInterval) {
+        due.push(post);
+      }
+    }
+  }
+  return due;
+}
+
+/**
+ * Checks whether an account still has daily quota for `kind`.
+ * @param {{ posts: number, replies: number, bumps: number }} dailyStats
+ * @param {'post' | 'reply' | 'bump'} kind
+ * @param {{ maxPostsPerDay: number, maxRepliesPerDay: number, maxBumpsPerDay: number }} limits
+ * @returns {boolean}
+ */
+export function hasQuota(dailyStats, kind, limits) {
+  const stats = dailyStats || { posts: 0, replies: 0, bumps: 0 };
+  if (kind === 'post') return (stats.posts || 0) < (limits?.maxPostsPerDay ?? 30);
+  if (kind === 'reply') return (stats.replies || 0) < (limits?.maxRepliesPerDay ?? 50);
+  if (kind === 'bump') return (stats.bumps || 0) < (limits?.maxBumpsPerDay ?? 15);
+  return false;
+}
