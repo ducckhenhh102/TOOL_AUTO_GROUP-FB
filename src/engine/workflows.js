@@ -225,7 +225,7 @@ export class WorkflowRunner {
     return summary;
   }
 
-  async runNotificationAndReplyScan({ includeFallback = true } = {}) {
+  async runNotificationAndReplyScan({ manual = false, includeFallback = true } = {}) {
     const settings = this.store.getSettings();
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
@@ -247,6 +247,11 @@ export class WorkflowRunner {
       }
     }
 
+    const extractPostNumericId = (u) => {
+      const m = String(u || '').match(/\/(?:posts|permalink)\/(\d+)/i);
+      return m ? m[1] : '';
+    };
+
     await Promise.all(
       activeAccounts.map((acc) =>
         this.queue.enqueue(acc.id, {
@@ -255,6 +260,7 @@ export class WorkflowRunner {
           label: 'Quét thông báo & trả lời bình luận',
           run: async () => {
             await this.browserManager.withAccountPage(acc.id, { headless: settings.headless }, async (page) => {
+              this.store.addLog({ level: 'info', accountId: acc.id, flow: 'reply', message: `Đang quét thông báo & bình luận cho "${acc.name}"...` });
               const { commentNotifications, approvalNotifications } = await this.adapter.scanNotifications(page);
 
               for (const approval of approvalNotifications) {
@@ -279,9 +285,12 @@ export class WorkflowRunner {
 
               for (const notif of commentNotifications) {
                 const notifBase = normalizeUrlBase(notif.href);
+                const notifPid = extractPostNumericId(notif.href);
                 const notifGroup = normalizeGroupUrl(notif.href);
-                let matchedPost = accPosts.find((p) => normalizeUrlBase(p.postUrl) === notifBase);
-                if (!matchedPost && notifGroup && notifBase.includes('/posts/')) {
+                let matchedPost = accPosts.find(
+                  (p) => normalizeUrlBase(p.postUrl) === notifBase || (notifPid && extractPostNumericId(p.postUrl) === notifPid)
+                );
+                if (!matchedPost && notifGroup && (notifBase.includes('/posts/') || notifBase.includes('/permalink/'))) {
                   matchedPost = accPosts.find((p) => normalizeGroupUrl(p.groupUrl) === notifGroup);
                 }
                 if (matchedPost) {
@@ -289,13 +298,22 @@ export class WorkflowRunner {
                 }
               }
 
-              if (includeFallback) {
+              if (manual) {
+                const trackWindowMs = (settings.trackWindowDays ?? 7) * 24 * 3600_000;
+                for (const p of accPosts) {
+                  if (nowMs - (p.createdAt || 0) <= trackWindowMs) {
+                    targetPostsMap.set(p.id, p);
+                  }
+                }
+              } else if (includeFallback) {
                 for (const p of selectFallbackSweepPosts(accPosts, nowMs, settings)) {
                   targetPostsMap.set(p.id, p);
                 }
               }
 
+              let foundComments = 0;
               for (const post of targetPostsMap.values()) {
+                if (this._isInterrupted(acc.id)) break;
                 if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'reply', settings)) {
                   this.store.addLog({
                     level: 'warn',
@@ -307,6 +325,7 @@ export class WorkflowRunner {
                 }
 
                 const comments = await this.adapter.extractPostComments(page, post.postUrl);
+                foundComments += comments.length;
                 this.store.updatePost(post.id, { lastScannedAt: this.now() });
                 let currentReplyCount = post.replyCount || 0;
 
@@ -341,6 +360,13 @@ export class WorkflowRunner {
                   }
                 }
               }
+
+              this.store.addLog({
+                level: 'info',
+                accountId: acc.id,
+                flow: 'reply',
+                message: `Quét xong ${targetPostsMap.size} bài (tìm thấy ${foundComments} bình luận, đã trả lời ${summary.replied} khách).`,
+              });
             });
           },
         })

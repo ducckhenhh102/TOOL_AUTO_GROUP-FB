@@ -95,18 +95,29 @@ export class FacebookAdapter {
 
   async detectProfileIdentity(page) {
     const identity = await page.evaluate(() => {
+      const RESERVED = new Set([
+        'friends', 'groups', 'watch', 'marketplace', 'gaming', 'notifications', 'messages',
+        'bookmarks', 'menu', 'home', 'memories', 'saved', 'events', 'pages', 'feeds',
+        'reel', 'reels', 'stories', 'me', 'settings', 'help', 'login', 'checkpoint',
+      ]);
       const links = Array.from(document.querySelectorAll('a[href]'));
       for (const a of links) {
         const rawHref = a.getAttribute('href') || '';
-        let resolved = rawHref;
+        let resolved;
         try {
-          resolved = new URL(rawHref, location.href).toString();
+          resolved = new URL(rawHref, location.href);
         } catch {
           continue;
         }
+        const href = resolved.toString();
         const label = (a.getAttribute('aria-label') || a.innerText || '').trim();
-        if ((/profile\.php\?id=\d+/i.test(resolved) || /^https:\/\/(www\.)?facebook\.com\/[a-z0-9.]+\/?$/i.test(resolved)) && label) {
-          return { href: resolved, label };
+        if (!label) continue;
+        if (/profile\.php\?id=\d+/i.test(href)) {
+          return { href, label };
+        }
+        const m = resolved.pathname.match(/^\/([a-z0-9.]+)\/?$/i);
+        if (m && !RESERVED.has(m[1].toLowerCase()) && /facebook\.com$/i.test(resolved.hostname)) {
+          return { href, label };
         }
       }
       return { href: '', label: '' };
@@ -243,7 +254,12 @@ export class FacebookAdapter {
           href: a.getAttribute('href') || '',
           text: (a.innerText || '').trim(),
         }))
-        .filter((item) => item.href && item.text && (item.href.includes('/groups/') || item.href.includes('posts/')));
+        .filter(
+          (item) =>
+            item.href &&
+            item.text &&
+            (item.href.includes('/groups/') || item.href.includes('posts/') || item.href.includes('permalink'))
+        );
     });
 
     const commentNotifications = [];
@@ -273,13 +289,37 @@ export class FacebookAdapter {
     }
 
     return page.evaluate(() => {
-      const articles = Array.from(document.querySelectorAll('[role="article"]'));
-      return articles
-        .filter((el) => !el.querySelector('[data-testid="comment-box-main"]'))
-        .filter((el) => !el.parentElement?.closest('[role="article"]'))
+      const allArticles = Array.from(document.querySelectorAll('[role="article"]'));
+      const topLevelByAria = allArticles.filter((el) => /^(bình luận của|comment by)/i.test(el.getAttribute('aria-label') || ''));
+      const commentEls =
+        topLevelByAria.length > 0
+          ? topLevelByAria
+          : allArticles
+              .filter((el) => !el.querySelector('[data-testid="comment-box-main"]'))
+              .filter((el) => !/^(phản hồi của|reply by)/i.test(el.getAttribute('aria-label') || ''))
+              .filter((el) => !el.querySelector('[role="article"]'));
+
+      return commentEls
         .map((el) => {
-          const cid = el.getAttribute('data-comment-id') || '';
-          const authorLink = el.querySelector('a[href]');
+          let cid = el.getAttribute('data-comment-id') || '';
+          if (!cid) {
+            const cidLink = el.querySelector('a[href*="comment_id="]');
+            if (cidLink) {
+              try {
+                const u = new URL(cidLink.getAttribute('href'), location.href);
+                cid = u.searchParams.get('comment_id') || '';
+              } catch {
+                // ignore
+              }
+            }
+          }
+
+          const links = Array.from(el.querySelectorAll('a[href]'));
+          const authorLink = links.find((a) => {
+            const h = a.getAttribute('href') || '';
+            const t = (a.innerText || '').trim();
+            return t && !h.includes('comment_id=');
+          });
           const authorName = (authorLink?.innerText || '').trim();
           const rawHref = authorLink?.getAttribute('href') || '';
           let authorUrl = rawHref;
@@ -288,8 +328,18 @@ export class FacebookAdapter {
           } catch {
             // keep rawHref
           }
-          const textNode = el.querySelector('[data-comment-text], [dir="auto"]');
-          const text = (textNode?.innerText || '').trim();
+
+          let text = '';
+          const explicitText = el.querySelector('[data-comment-text]');
+          if (explicitText) {
+            text = (explicitText.innerText || '').trim();
+          } else {
+            const dirNodes = Array.from(el.querySelectorAll('[dir="auto"]'))
+              .map((n) => (n.innerText || '').trim())
+              .filter((t) => t && t !== authorName);
+            text = dirNodes.join(' ').trim();
+          }
+
           const nestedCount = el.querySelectorAll('[role="article"]').length;
           return {
             commentId: cid,
@@ -314,10 +364,19 @@ export class FacebookAdapter {
     const count = await articles.count();
     for (let i = 0; i < count; i++) {
       const art = articles.nth(i);
-      const cid = await art.getAttribute('data-comment-id').catch(() => '');
+      const aria = (await art.getAttribute('aria-label').catch(() => '')) || '';
+      if (/^(phản hồi của|reply by)/i.test(aria)) continue;
+      // Skip outer post container if it wraps comment articles
+      const hasInnerCommentAria = await art.locator('[role="article"][aria-label*="Bình luận của"], [role="article"][aria-label*="Comment by"]').count().catch(() => 0);
+      if (hasInnerCommentAria > 0) continue;
+
+      const cidAttr = (await art.getAttribute('data-comment-id').catch(() => '')) || '';
+      const hasCidLink = targetComment.commentId
+        ? (await art.locator(`a[href*="comment_id=${targetComment.commentId}"]`).count().catch(() => 0)) > 0
+        : false;
       const fullText = normalizeText(await art.innerText().catch(() => ''));
       const matched =
-        (targetComment.commentId && cid === targetComment.commentId) ||
+        (targetComment.commentId && (cidAttr === targetComment.commentId || hasCidLink)) ||
         (fullText.includes(normalizeText(targetComment.authorName)) &&
           fullText.includes(normalizeText(targetComment.text).slice(0, 24)));
 
@@ -326,16 +385,26 @@ export class FacebookAdapter {
       const replyBtn = await firstVisible(art, FB_SELECTORS.replyButton, 1500);
       if (!replyBtn) continue;
       await replyBtn.click();
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(400);
 
-      const box = art.locator('[role="textbox"][contenteditable="true"]').first();
+      let box = art.locator('[role="textbox"][contenteditable="true"]').first();
+      if (!(await box.isVisible({ timeout: 1000 }).catch(() => false))) {
+        box = page.locator('[role="textbox"][contenteditable="true"]:focus').first();
+      }
+      if (!(await box.isVisible({ timeout: 1000 }).catch(() => false))) {
+        box = art.locator('..').locator('[role="textbox"][contenteditable="true"]').first();
+      }
+      if (!(await box.isVisible({ timeout: 1000 }).catch(() => false))) {
+        box = page.locator('[role="textbox"][aria-label*="Phản hồi"], [role="textbox"][aria-label*="Reply"]').last();
+      }
+
       await box.waitFor({ state: 'visible', timeout: 3000 });
       await humanPause(page, 700, 1600);
       await humanType(page, box, replyText);
       await humanPause(page, 500, 1200);
 
       const sendBtn = art.locator('button:has-text("Gửi"), button:has-text("Send"), [aria-label="Gửi"]').first();
-      if (await sendBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+      if (await sendBtn.isVisible({ timeout: 800 }).catch(() => false)) {
         await sendBtn.click();
       } else {
         await box.press('Enter');

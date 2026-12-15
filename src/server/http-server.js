@@ -251,7 +251,7 @@ export function createHttpServer({ store, browserManager, adapter, queue, workfl
         return sendJson(res, 202, { ok: true });
       }
       if (method === 'POST' && pathname === '/api/actions/scan-comments') {
-        workflows.runNotificationAndReplyScan({ includeFallback: true }).catch(() => {});
+        workflows.runNotificationAndReplyScan({ manual: true, includeFallback: true }).catch(() => {});
         return sendJson(res, 202, { ok: true });
       }
       if (method === 'POST' && pathname === '/api/actions/bump-now') {
