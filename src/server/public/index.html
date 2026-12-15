@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quản Lý Tự Động Facebook Group</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">FB Group Auto</div>
+        <div class="brand-sub">Đăng bài • Trả lời SĐT • Đẩy bài</div>
+      </div>
+      <nav class="nav" id="nav-tabs">
+        <button class="nav-btn active" data-tab="overview">Tổng quan</button>
+        <button class="nav-btn" data-tab="accounts">Tài khoản</button>
+        <button class="nav-btn" data-tab="groups">Nhóm</button>
+        <button class="nav-btn" data-tab="templates">Mẫu nội dung</button>
+        <button class="nav-btn" data-tab="posts">Bài đã đăng</button>
+        <button class="nav-btn" data-tab="settings">Cài đặt</button>
+      </nav>
+      <div class="sidebar-footer">
+        <button id="btn-master-pause" class="btn btn-warn full">Tạm dừng toàn bộ</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB 1: TỔNG QUAN -->
+      <section class="tab-panel active" id="tab-overview">
+        <header class="page-head">
+          <h1>Tổng quan hoạt động</h1>
+          <div class="actions-row">
+            <button class="btn btn-primary" id="btn-post-now">Đăng bài ngay</button>
+            <button class="btn btn-secondary" id="btn-scan-now">Quét bình luận ngay</button>
+            <button class="btn btn-secondary" id="btn-bump-now">Đẩy bài cũ ngay</button>
+          </div>
+        </header>
+
+        <div class="stats-grid" id="overview-stats"></div>
+        <div class="cards-grid" id="overview-accounts"></div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Nhật ký hoạt động trực tiếp</h2>
+            <span class="muted" id="sse-status">Đang kết nối...</span>
+          </div>
+          <div class="log-box" id="log-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: TÀI KHOẢN -->
+      <section class="tab-panel" id="tab-accounts">
+        <header class="page-head">
+          <h1>Tài khoản Facebook (2 nick)</h1>
+        </header>
+        <div class="card">
+          <form id="form-add-account" class="inline-form">
+            <input type="text" id="acc-name-input" placeholder="Tên gợi nhớ (ví dụ: Nick Chính, Nick Phụ)" required />
+            <button type="submit" class="btn btn-primary">Thêm tài khoản</button>
+          </form>
+        </div>
+        <div class="cards-grid" id="accounts-list"></div>
+      </section>
+
+      <!-- TAB 3: NHÓM -->
+      <section class="tab-panel" id="tab-groups">
+        <header class="page-head">
+          <h1>Danh sách nhóm Facebook</h1>
+        </header>
+        <div class="card">
+          <h2>Thêm nhanh nhiều nhóm</h2>
+          <form id="form-bulk-groups" class="stack-form">
+            <div class="form-row">
+              <label>Gán cho tài khoản:</label>
+              <select id="bulk-group-account" required></select>
+            </div>
+            <textarea id="bulk-group-urls" rows="4" placeholder="Dán danh sách link nhóm (mỗi dòng 1 link), ví dụ:&#10;https://www.facebook.com/groups/tennhom1&#10;https://www.facebook.com/groups/tennhom2"></textarea>
+            <div>
+              <button type="submit" class="btn btn-primary">Thêm danh sách nhóm</button>
+            </div>
+          </form>
+        </div>
+        <div class="card">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Nhóm</th>
+                <th>Tài khoản phụ trách</th>
+                <th>Đăng gần nhất</th>
+                <th>Trạng thái</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="groups-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 4: MẪU NỘI DUNG -->
+      <section class="tab-panel" id="tab-templates">
+        <header class="page-head">
+          <h1>Kho mẫu nội dung (dùng chung)</h1>
+        </header>
+        <div class="card">
+          <p class="muted">Hỗ trợ trộn câu tự động bằng ngoặc nhọn: <code>{Chào|Xin chào} {anh/chị|bạn}, liên hệ 0909...</code></p>
+          <form id="form-add-template" class="stack-form">
+            <div class="form-row">
+              <label>Loại mẫu:</label>
+              <select id="tpl-type">
+                <option value="post">Mẫu bài đăng (chỉ chữ)</option>
+                <option value="reply">Mẫu trả lời khách (nhắn SĐT)</option>
+                <option value="bump">Mẫu bình luận đẩy bài cũ</option>
+              </select>
+            </div>
+            <textarea id="tpl-text" rows="3" placeholder="Nhập nội dung mẫu..." required></textarea>
+            <div class="actions-row">
+              <button type="submit" class="btn btn-primary">Lưu mẫu mới</button>
+              <button type="button" class="btn btn-secondary" id="btn-preview-spintax">Xem thử trộn câu</button>
+            </div>
+            <div id="spintax-preview" class="preview-box hidden"></div>
+          </form>
+        </div>
+        <div id="templates-sections" class="stack-gap"></div>
+      </section>
+
+      <!-- TAB 5: BÀI ĐÃ ĐĂNG -->
+      <section class="tab-panel" id="tab-posts">
+        <header class="page-head">
+          <h1>Bài viết đang theo dõi</h1>
+        </header>
+        <div class="card">
+          <h2>Thêm tay bài viết đã đăng sẵn</h2>
+          <form id="form-add-post" class="inline-form">
+            <select id="manual-post-account" required></select>
+            <input type="url" id="manual-post-url" placeholder="https://www.facebook.com/groups/.../posts/..." required />
+            <input type="text" id="manual-post-snippet" placeholder="Ghi chú ngắn (tùy chọn)" />
+            <button type="submit" class="btn btn-primary">Theo dõi bài này</button>
+          </form>
+        </div>
+        <div class="card">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Nhóm / Nội dung</th>
+                <th>Trạng thái</th>
+                <th>Đã trả lời</th>
+                <th>Đã đẩy</th>
+                <th>Đẩy bài</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="posts-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 6: CÀI ĐẶT -->
+      <section class="tab-panel" id="tab-settings">
+        <header class="page-head">
+          <h1>Cài đặt lịch chạy & An toàn</h1>
+        </header>
+        <form id="form-settings" class="card stack-form">
+          <div class="settings-grid">
+            <div class="field">
+              <label>Các khung giờ đăng hằng ngày (cách nhau dấu phẩy)</label>
+              <input type="text" id="set-slots" placeholder="08:30, 14:00, 19:30" />
+            </div>
+            <div class="field">
+              <label>Độ lệch giờ ngẫu nhiên (± phút)</label>
+              <input type="number" id="set-jitter" min="0" max="60" />
+            </div>
+            <div class="field">
+              <label>Giờ bắt đầu hoạt động</label>
+              <input type="time" id="set-active-start" />
+            </div>
+            <div class="field">
+              <label>Giờ kết thúc hoạt động</label>
+              <input type="time" id="set-active-end" />
+            </div>
+            <div class="field">
+              <label>Chu kỳ quét thông báo bình luận (phút)</label>
+              <input type="number" id="set-scan-interval" min="5" max="60" />
+            </div>
+            <div class="field">
+              <label>Chỉ đẩy bài đăng trong (giờ gần nhất)</label>
+              <input type="number" id="set-bump-window" min="1" max="168" />
+            </div>
+            <div class="field">
+              <label>Chờ im ắng tối thiểu trước khi đẩy (giờ)</label>
+              <input type="number" id="set-bump-idle" min="1" max="72" />
+            </div>
+            <div class="field">
+              <label>Số lần đẩy tối đa mỗi bài</label>
+              <input type="number" id="set-max-bumps-post" min="1" max="10" />
+            </div>
+            <div class="field">
+              <label>Nghỉ giữa 2 nhóm khi đăng (giây tối thiểu - tối đa)</label>
+              <div class="pair">
+                <input type="number" id="set-post-min" min="10" />
+                <input type="number" id="set-post-max" min="10" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Nghỉ giữa 2 bình luận/trả lời (giây tối thiểu - tối đa)</label>
+              <div class="pair">
+                <input type="number" id="set-cmt-min" min="5" />
+                <input type="number" id="set-cmt-max" min="5" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Giới hạn bài đăng / ngày / nick</label>
+              <input type="number" id="set-limit-posts" min="1" max="100" />
+            </div>
+            <div class="field">
+              <label>Giới hạn trả lời khách / ngày / nick</label>
+              <input type="number" id="set-limit-replies" min="1" max="200" />
+            </div>
+            <div class="field">
+              <label>Giới hạn đẩy bài / ngày / nick</label>
+              <input type="number" id="set-limit-bumps" min="1" max="100" />
+            </div>
+            <div class="field checkbox-field">
+              <label><input type="checkbox" id="set-headless" /> Chạy ẩn trình duyệt Chrome (Headless)</label>
+            </div>
+          </div>
+          <div>
+            <button type="submit" class="btn btn-primary">Lưu cài đặt</button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
