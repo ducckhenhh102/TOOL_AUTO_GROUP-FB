@@ -31,6 +31,26 @@ export class WorkflowRunner {
     this.sleep = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.rng = rng;
     this.now = now;
+    this._inFlightPostKeys = new Set();
+  }
+
+  _resolveEffectiveSlot(slot, manual, nowMs, dailyPostSlots = []) {
+    if (!manual && slot) return slot;
+    const d = new Date(nowMs);
+    const nowMin = d.getHours() * 60 + d.getMinutes();
+    let bestSlot = null;
+    let bestDiff = Infinity;
+    for (const s of dailyPostSlots) {
+      const [h, m] = String(s).split(':').map(Number);
+      if (!Number.isFinite(h) || !Number.isFinite(m)) continue;
+      const diff = Math.abs(nowMin - (h * 60 + m));
+      if (diff <= 60 && diff < bestDiff) {
+        bestDiff = diff;
+        bestSlot = s;
+      }
+    }
+    if (bestSlot) return bestSlot;
+    return `manual-${String(d.getHours()).padStart(2, '0')}`;
   }
 
   _isInterrupted(accountId) {
@@ -66,6 +86,7 @@ export class WorkflowRunner {
     const settings = this.store.getSettings();
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
+    const effectiveSlot = this._resolveEffectiveSlot(slot, manual, nowMs, settings.dailyPostSlots || []);
     const accounts = this._activeAccounts();
     const groups = this.store.listGroups();
     const postTemplates = this.store.listTemplates('post');
@@ -81,16 +102,39 @@ export class WorkflowRunner {
         this.queue.enqueue(acc.id, {
           kind: 'post',
           priority: PRIORITY.POST,
-          label: `Đăng bài lượt ${slot}`,
+          label: `Đăng bài lượt ${effectiveSlot}`,
           run: async () => {
-            const completedKeys = manual ? new Set() : this.store.getCompletedSlotKeys();
-            const dueGroups = selectDueGroupsForSlot(groups, acc.id, dateKey, slot, completedKeys, this.rng);
+            const completedKeys = this.store.getCompletedSlotKeys();
+            const rawDue = selectDueGroupsForSlot(groups, acc.id, dateKey, effectiveSlot, completedKeys, this.rng);
+            const seenUrls = new Set();
+            const dueGroups = rawDue.filter((g) => {
+              const norm = normalizeGroupUrl(g.url) || g.url;
+              if (seenUrls.has(norm)) return false;
+              seenUrls.add(norm);
+              return !this.store.hasPostedInSlotOrCooldown(acc.id, g.id, g.url, dateKey, effectiveSlot, this.now(), 60);
+            });
             if (dueGroups.length === 0) return;
 
             await this.browserManager.withAccountPage(acc.id, { headless: settings.headless }, async (page) => {
               for (let i = 0; i < dueGroups.length; i++) {
                 if (this._isInterrupted(acc.id)) break;
                 const grp = dueGroups[i];
+                const normUrl = normalizeGroupUrl(grp.url) || grp.url;
+                const lockKey = `${acc.id}:${normUrl}:${dateKey}:${effectiveSlot}`;
+                if (
+                  this._inFlightPostKeys.has(lockKey) ||
+                  this.store.hasPostedInSlotOrCooldown(acc.id, grp.id, grp.url, dateKey, effectiveSlot, this.now(), 60)
+                ) {
+                  summary.skipped += 1;
+                  this.store.addLog({
+                    level: 'info',
+                    accountId: acc.id,
+                    flow: 'post',
+                    message: `Bỏ qua "${grp.name}" vì nick này đã đăng trong khung giờ ${effectiveSlot}.`,
+                  });
+                  continue;
+                }
+
                 const stats = this.store.getDailyStats(acc.id, dateKey);
                 if (!hasQuota(stats, 'post', settings)) {
                   this.store.addLog({
@@ -106,10 +150,14 @@ export class WorkflowRunner {
                 if (!picked) break;
                 this.store.markTemplateUsed('post', picked.id);
 
-                const result = await this.adapter.postDiscussionToGroup(page, grp.url, picked.renderedText);
-                if (!manual) {
-                  this.store.markSlotDone(grp.id, dateKey, slot);
+                this._inFlightPostKeys.add(lockKey);
+                let result;
+                try {
+                  result = await this.adapter.postDiscussionToGroup(page, grp.url, picked.renderedText);
+                } finally {
+                  this._inFlightPostKeys.delete(lockKey);
                 }
+                this.store.markSlotDone(grp.id, dateKey, effectiveSlot, acc.id, grp.url);
 
                 if (result.status === 'SKIPPED_NO_DISCUSSION') {
                   summary.skipped += 1;
@@ -131,6 +179,7 @@ export class WorkflowRunner {
                     postUrl: '',
                     contentSnippet: picked.renderedText,
                     status: 'PENDING_APPROVAL',
+                    slotKey: `${dateKey}:${effectiveSlot}`,
                     createdAt: this.now(),
                   });
                   this.store.addLog({
@@ -151,6 +200,7 @@ export class WorkflowRunner {
                     postUrl: result.postUrl || grp.url,
                     contentSnippet: picked.renderedText,
                     status: 'TRACKED',
+                    slotKey: `${dateKey}:${effectiveSlot}`,
                     createdAt: this.now(),
                   });
                   this.store.addLog({

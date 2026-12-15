@@ -362,6 +362,7 @@ export class Store extends EventEmitter {
       postUrl: input.postUrl || '',
       contentSnippet: String(input.contentSnippet || '').slice(0, 120),
       status: input.status || 'TRACKED',
+      slotKey: input.slotKey || '',
       bumpEnabled: input.bumpEnabled !== false,
       bumpCount: input.bumpCount || 0,
       replyCount: input.replyCount || 0,
@@ -438,9 +439,31 @@ export class Store extends EventEmitter {
     return new Set(Object.keys(this.data.repliedComments));
   }
 
-  markSlotDone(groupId, dateKey, slot) {
+  markSlotDone(groupId, dateKey, slot, accountId = '', groupUrl = '') {
     this.data.completedSlots[`${groupId}:${dateKey}:${slot}`] = Date.now();
+    const normUrl = normalizeGroupUrl(groupUrl);
+    if (accountId && normUrl) {
+      this.data.completedSlots[`acc:${accountId}:${normUrl}:${dateKey}:${slot}`] = Date.now();
+    }
     this._scheduleSave();
+  }
+
+  hasPostedInSlotOrCooldown(accountId, groupId, groupUrl, dateKey, slot, nowMs = Date.now(), cooldownMinutes = 60) {
+    if (this.data.completedSlots[`${groupId}:${dateKey}:${slot}`]) return true;
+    const normUrl = normalizeGroupUrl(groupUrl);
+    if (accountId && normUrl && this.data.completedSlots[`acc:${accountId}:${normUrl}:${dateKey}:${slot}`]) {
+      return true;
+    }
+    const cooldownMs = cooldownMinutes * 60_000;
+    const targetSlotKey = `${dateKey}:${slot}`;
+    return this.data.posts.some((p) => {
+      if (!p || p.accountId !== accountId) return false;
+      const pUrl = normalizeGroupUrl(p.groupUrl || p.postUrl);
+      const sameGroup = (groupId && p.groupId === groupId) || (normUrl && pUrl && pUrl === normUrl);
+      if (!sameGroup) return false;
+      if (p.slotKey && p.slotKey === targetSlotKey) return true;
+      return Math.abs(nowMs - (p.createdAt || 0)) < cooldownMs;
+    });
   }
 
   getCompletedSlotKeys() {
