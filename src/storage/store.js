@@ -1,0 +1,480 @@
+import crypto from 'node:crypto';
+import EventEmitter from 'node:events';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { getLocalDateKey, normalizeGroupUrl, normalizeText } from '../core/normalize.js';
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  activeHoursStart: '07:00',
+  activeHoursEnd: '22:00',
+  dailyPostSlots: ['08:30', '14:00', '19:30'],
+  slotJitterMinutes: 10,
+  postDelayMinSec: 90,
+  postDelayMaxSec: 240,
+  commentDelayMinSec: 15,
+  commentDelayMaxSec: 45,
+  notificationScanIntervalMinutes: 15,
+  fallbackRecentIntervalMinutes: 60,
+  fallbackOlderIntervalMinutes: 240,
+  trackWindowDays: 7,
+  pendingExpireDays: 7,
+  bumpWindowHours: 24,
+  bumpIdleHours: 6,
+  maxBumpsPerPost: 1,
+  maxBumpsPerGroupPerDay: 1,
+  maxPostsPerDay: 30,
+  maxRepliesPerDay: 50,
+  maxBumpsPerDay: 15,
+  headless: false,
+  masterPaused: false,
+});
+
+function createEmptyDb() {
+  return {
+    settings: { ...DEFAULT_SETTINGS },
+    accounts: [],
+    groups: [],
+    templates: [],
+    lastUsedTemplateByType: {},
+    posts: [],
+    repliedComments: {},
+    completedSlots: {},
+    bumpedGroupDates: {},
+    dailyStats: {},
+    logs: [],
+  };
+}
+
+/**
+ * Atomic JSON database with `.bak` recovery and event notifications.
+ */
+export class Store extends EventEmitter {
+  /**
+   * @param {string} dataDir
+   */
+  constructor(dataDir) {
+    super();
+    this.dataDir = dataDir;
+    this.profilesDir = path.join(dataDir, 'profiles');
+    this.dbPath = path.join(dataDir, 'db.json');
+    this.bakPath = path.join(dataDir, 'db.json.bak');
+    this.tmpPath = path.join(dataDir, 'db.json.tmp');
+    this.data = createEmptyDb();
+    this._writeChain = Promise.resolve();
+    this._dirty = false;
+  }
+
+  async init() {
+    await fs.mkdir(this.dataDir, { recursive: true });
+    await fs.mkdir(this.profilesDir, { recursive: true });
+
+    let loaded = null;
+    for (const candidate of [this.dbPath, this.bakPath]) {
+      try {
+        const raw = await fs.readFile(candidate, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          loaded = parsed;
+          break;
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+
+    const base = createEmptyDb();
+    if (loaded) {
+      this.data = {
+        ...base,
+        ...loaded,
+        settings: { ...DEFAULT_SETTINGS, ...(loaded.settings || {}) },
+        lastUsedTemplateByType: loaded.lastUsedTemplateByType || {},
+        repliedComments: loaded.repliedComments || {},
+        completedSlots: loaded.completedSlots || {},
+        bumpedGroupDates: loaded.bumpedGroupDates || {},
+        dailyStats: loaded.dailyStats || {},
+        logs: Array.isArray(loaded.logs) ? loaded.logs.slice(-500) : [],
+      };
+    } else {
+      this.data = base;
+      await this._writeNow();
+    }
+  }
+
+  _scheduleSave() {
+    this._dirty = true;
+    this._writeChain = this._writeChain.then(() => this._writeNow()).catch(() => {});
+  }
+
+  async _writeNow() {
+    if (!this._dirty && (await this._exists(this.dbPath))) return;
+    this._dirty = false;
+    const json = JSON.stringify(this.data, null, 2);
+    await fs.writeFile(this.tmpPath, json, 'utf8');
+    await fs.rename(this.tmpPath, this.dbPath);
+    await fs.copyFile(this.dbPath, this.bakPath).catch(() => {});
+  }
+
+  async _exists(filePath) {
+    try {
+      await fs.access(filePath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async flush() {
+    await this._writeChain;
+    if (this._dirty) {
+      await this._writeNow();
+    }
+  }
+
+  _emitState() {
+    this._scheduleSave();
+    this.emit('state', this.getSnapshot());
+  }
+
+  getSnapshot() {
+    return {
+      settings: { ...this.data.settings },
+      accounts: this.data.accounts.map((a) => ({ ...a })),
+      groups: this.data.groups.map((g) => ({ ...g })),
+      templates: this.data.templates.map((t) => ({ ...t })),
+      posts: this.data.posts.map((p) => ({ ...p })),
+      dailyStats: structuredClone(this.data.dailyStats),
+      logs: this.data.logs.slice(-200),
+    };
+  }
+
+  getSettings() {
+    return { ...this.data.settings };
+  }
+
+  updateSettings(patch) {
+    this.data.settings = { ...this.data.settings, ...patch };
+    if (Array.isArray(patch?.dailyPostSlots)) {
+      this.data.settings.dailyPostSlots = patch.dailyPostSlots
+        .map((s) => String(s).trim())
+        .filter((s) => /^\d{2}:\d{2}$/.test(s));
+    }
+    this._emitState();
+    return this.getSettings();
+  }
+
+  listAccounts() {
+    return this.data.accounts.map((a) => ({ ...a }));
+  }
+
+  getAccount(id) {
+    const acc = this.data.accounts.find((a) => a.id === id);
+    return acc ? { ...acc } : null;
+  }
+
+  upsertAccount(input) {
+    const now = Date.now();
+    if (input.id) {
+      const idx = this.data.accounts.findIndex((a) => a.id === input.id);
+      if (idx !== -1) {
+        this.data.accounts[idx] = { ...this.data.accounts[idx], ...input, updatedAt: now };
+        this._emitState();
+        return { ...this.data.accounts[idx] };
+      }
+    }
+    const id = input.id || `acc_${crypto.randomUUID().slice(0, 8)}`;
+    const account = {
+      id,
+      name: input.name || 'Tài khoản Facebook',
+      status: input.status || 'NOT_LOGGED_IN',
+      statusNote: input.statusNote || '',
+      fbProfileName: input.fbProfileName || '',
+      fbProfileUrl: input.fbProfileUrl || '',
+      enabled: input.enabled !== false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.data.accounts.push(account);
+    this._emitState();
+    return { ...account };
+  }
+
+  setAccountStatus(id, status, note = '') {
+    const idx = this.data.accounts.findIndex((a) => a.id === id);
+    if (idx === -1) return null;
+    this.data.accounts[idx] = {
+      ...this.data.accounts[idx],
+      status,
+      statusNote: note,
+      updatedAt: Date.now(),
+    };
+    this._emitState();
+    return { ...this.data.accounts[idx] };
+  }
+
+  deleteAccount(id) {
+    const before = this.data.accounts.length;
+    this.data.accounts = this.data.accounts.filter((a) => a.id !== id);
+    if (this.data.accounts.length !== before) {
+      this._emitState();
+      return true;
+    }
+    return false;
+  }
+
+  listGroups() {
+    return this.data.groups.map((g) => ({ ...g }));
+  }
+
+  addGroup(input) {
+    const url = normalizeGroupUrl(input.url);
+    if (!url) return null;
+    const duplicate = this.data.groups.find((g) => g.url === url && g.accountId === input.accountId);
+    if (duplicate) return { ...duplicate };
+
+    const group = {
+      id: `grp_${crypto.randomUUID().slice(0, 8)}`,
+      url,
+      name: input.name || url.split('/groups/')[1] || url,
+      accountId: input.accountId,
+      enabled: input.enabled !== false,
+      lastPostedAt: null,
+      createdAt: Date.now(),
+    };
+    this.data.groups.push(group);
+    this._emitState();
+    return { ...group };
+  }
+
+  addGroupsBulk(urls, accountId) {
+    const added = [];
+    for (const rawUrl of urls) {
+      const url = normalizeGroupUrl(rawUrl);
+      if (!url) continue;
+      const exists = this.data.groups.some((g) => g.url === url && g.accountId === accountId);
+      if (exists) continue;
+      const group = {
+        id: `grp_${crypto.randomUUID().slice(0, 8)}`,
+        url,
+        name: url.split('/groups/')[1] || url,
+        accountId,
+        enabled: true,
+        lastPostedAt: null,
+        createdAt: Date.now(),
+      };
+      this.data.groups.push(group);
+      added.push({ ...group });
+    }
+    if (added.length > 0) this._emitState();
+    return added;
+  }
+
+  updateGroup(id, patch) {
+    const idx = this.data.groups.findIndex((g) => g.id === id);
+    if (idx === -1) return null;
+    const next = { ...this.data.groups[idx], ...patch };
+    if (patch.url) {
+      const normalized = normalizeGroupUrl(patch.url);
+      if (normalized) next.url = normalized;
+    }
+    this.data.groups[idx] = next;
+    this._emitState();
+    return { ...next };
+  }
+
+  deleteGroup(id) {
+    const before = this.data.groups.length;
+    this.data.groups = this.data.groups.filter((g) => g.id !== id);
+    if (this.data.groups.length !== before) {
+      this._emitState();
+      return true;
+    }
+    return false;
+  }
+
+  listTemplates(type) {
+    const list = type ? this.data.templates.filter((t) => t.type === type) : this.data.templates;
+    return list.map((t) => ({ ...t }));
+  }
+
+  addTemplate({ type, text, enabled = true }) {
+    const tpl = {
+      id: `tpl_${crypto.randomUUID().slice(0, 8)}`,
+      type,
+      text: String(text || ''),
+      enabled: enabled !== false,
+      createdAt: Date.now(),
+    };
+    this.data.templates.push(tpl);
+    this._emitState();
+    return { ...tpl };
+  }
+
+  updateTemplate(id, patch) {
+    const idx = this.data.templates.findIndex((t) => t.id === id);
+    if (idx === -1) return null;
+    this.data.templates[idx] = { ...this.data.templates[idx], ...patch };
+    this._emitState();
+    return { ...this.data.templates[idx] };
+  }
+
+  deleteTemplate(id) {
+    const before = this.data.templates.length;
+    this.data.templates = this.data.templates.filter((t) => t.id !== id);
+    if (this.data.templates.length !== before) {
+      this._emitState();
+      return true;
+    }
+    return false;
+  }
+
+  markTemplateUsed(type, id) {
+    this.data.lastUsedTemplateByType[type] = id;
+    this._scheduleSave();
+  }
+
+  getLastUsedTemplateId(type) {
+    return this.data.lastUsedTemplateByType[type] || null;
+  }
+
+  listPosts() {
+    return this.data.posts.map((p) => ({ ...p }));
+  }
+
+  addPost(input) {
+    const now = Date.now();
+    const post = {
+      id: input.id || `post_${crypto.randomUUID().slice(0, 8)}`,
+      accountId: input.accountId,
+      groupId: input.groupId || '',
+      groupUrl: input.groupUrl || '',
+      groupName: input.groupName || '',
+      postUrl: input.postUrl || '',
+      contentSnippet: String(input.contentSnippet || '').slice(0, 120),
+      status: input.status || 'TRACKED',
+      bumpEnabled: input.bumpEnabled !== false,
+      bumpCount: input.bumpCount || 0,
+      replyCount: input.replyCount || 0,
+      lastBumpedAt: input.lastBumpedAt || null,
+      lastCustomerCommentAt: input.lastCustomerCommentAt || null,
+      lastScannedAt: input.lastScannedAt || 0,
+      createdAt: input.createdAt || now,
+      updatedAt: now,
+    };
+    this.data.posts.unshift(post);
+    this._emitState();
+    return { ...post };
+  }
+
+  updatePost(id, patch) {
+    const idx = this.data.posts.findIndex((p) => p.id === id);
+    if (idx === -1) return null;
+    this.data.posts[idx] = { ...this.data.posts[idx], ...patch, updatedAt: Date.now() };
+    this._emitState();
+    return { ...this.data.posts[idx] };
+  }
+
+  deletePost(id) {
+    const before = this.data.posts.length;
+    this.data.posts = this.data.posts.filter((p) => p.id !== id);
+    if (this.data.posts.length !== before) {
+      this._emitState();
+      return true;
+    }
+    return false;
+  }
+
+  findPendingPostMatch(accountId, groupNameOrText = '', snippet = '') {
+    const haystack = normalizeText(groupNameOrText);
+    const normSnippet = normalizeText(snippet);
+    const pending = this.data.posts.filter((p) => p.accountId === accountId && p.status === 'PENDING_APPROVAL');
+    if (pending.length === 0) return null;
+
+    if (normSnippet) {
+      const bySnippet = pending.find((p) => {
+        const s = normalizeText(p.contentSnippet);
+        return s && (normSnippet.includes(s.slice(0, 24)) || s.includes(normSnippet.slice(0, 24)));
+      });
+      if (bySnippet) return { ...bySnippet };
+    }
+
+    if (haystack) {
+      const byGroup = pending.find((p) => {
+        const gName = normalizeText(p.groupName);
+        return gName && haystack.includes(gName);
+      });
+      if (byGroup) return { ...byGroup };
+    }
+
+    return pending.length === 1 ? { ...pending[0] } : null;
+  }
+
+  hasReplied(key) {
+    return Boolean(this.data.repliedComments[key]);
+  }
+
+  recordReply(key, meta = {}) {
+    this.data.repliedComments[key] = { ...meta, repliedAt: Date.now() };
+    this._scheduleSave();
+  }
+
+  getRepliedKeySet() {
+    return new Set(Object.keys(this.data.repliedComments));
+  }
+
+  markSlotDone(groupId, dateKey, slot) {
+    this.data.completedSlots[`${groupId}:${dateKey}:${slot}`] = Date.now();
+    this._scheduleSave();
+  }
+
+  getCompletedSlotKeys() {
+    return new Set(Object.keys(this.data.completedSlots));
+  }
+
+  markGroupBumped(groupId, dateKey) {
+    this.data.bumpedGroupDates[`${groupId}:${dateKey}`] = Date.now();
+    this._scheduleSave();
+  }
+
+  getBumpedGroupDateKeys() {
+    return new Set(Object.keys(this.data.bumpedGroupDates));
+  }
+
+  getDailyStats(accountId, dateKey = getLocalDateKey()) {
+    const key = `${accountId}:${dateKey}`;
+    return { posts: 0, replies: 0, bumps: 0, ...(this.data.dailyStats[key] || {}) };
+  }
+
+  incrementDailyStat(accountId, kind, dateKey = getLocalDateKey()) {
+    const key = `${accountId}:${dateKey}`;
+    const cur = this.getDailyStats(accountId, dateKey);
+    if (kind === 'post') cur.posts += 1;
+    if (kind === 'reply') cur.replies += 1;
+    if (kind === 'bump') cur.bumps += 1;
+    this.data.dailyStats[key] = cur;
+    this._emitState();
+    return cur;
+  }
+
+  addLog({ level = 'info', accountId = '', flow = '', message }) {
+    const entry = {
+      id: `log_${crypto.randomUUID().slice(0, 8)}`,
+      ts: Date.now(),
+      level,
+      accountId,
+      flow,
+      message: String(message || ''),
+    };
+    this.data.logs.push(entry);
+    if (this.data.logs.length > 500) {
+      this.data.logs = this.data.logs.slice(-500);
+    }
+    this._scheduleSave();
+    this.emit('log', entry);
+    return entry;
+  }
+
+  listLogs(limit = 200) {
+    return this.data.logs.slice(-limit);
+  }
+}
