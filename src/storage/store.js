@@ -88,6 +88,9 @@ export class Store extends EventEmitter {
         ...base,
         ...loaded,
         settings: { ...DEFAULT_SETTINGS, ...(loaded.settings || {}) },
+        accounts: Array.isArray(loaded.accounts)
+          ? loaded.accounts.map((a) => (a.status === 'RUNNING' ? { ...a, status: 'READY', statusNote: '' } : a))
+          : [],
         lastUsedTemplateByType: loaded.lastUsedTemplateByType || {},
         repliedComments: loaded.repliedComments || {},
         completedSlots: loaded.completedSlots || {},
@@ -108,11 +111,16 @@ export class Store extends EventEmitter {
 
   async _writeNow() {
     if (!this._dirty && (await this._exists(this.dbPath))) return;
-    this._dirty = false;
     const json = JSON.stringify(this.data, null, 2);
-    await fs.writeFile(this.tmpPath, json, 'utf8');
-    await fs.rename(this.tmpPath, this.dbPath);
-    await fs.copyFile(this.dbPath, this.bakPath).catch(() => {});
+    try {
+      await fs.writeFile(this.tmpPath, json, 'utf8');
+      await fs.rename(this.tmpPath, this.dbPath);
+      this._dirty = false;
+      await fs.copyFile(this.dbPath, this.bakPath).catch(() => {});
+    } catch (err) {
+      this._dirty = true;
+      throw err;
+    }
   }
 
   async _exists(filePath) {
@@ -384,11 +392,17 @@ export class Store extends EventEmitter {
     return false;
   }
 
-  findPendingPostMatch(accountId, groupNameOrText = '', snippet = '') {
+  findPendingPostMatch(accountId, groupNameOrText = '', snippet = '', postOrGroupHref = '') {
     const haystack = normalizeText(groupNameOrText);
     const normSnippet = normalizeText(snippet);
+    const notifGroupUrl = normalizeGroupUrl(postOrGroupHref);
     const pending = this.data.posts.filter((p) => p.accountId === accountId && p.status === 'PENDING_APPROVAL');
     if (pending.length === 0) return null;
+
+    if (notifGroupUrl) {
+      const byUrl = pending.find((p) => normalizeGroupUrl(p.groupUrl) === notifGroupUrl);
+      if (byUrl) return { ...byUrl };
+    }
 
     if (normSnippet) {
       const bySnippet = pending.find((p) => {
@@ -406,7 +420,7 @@ export class Store extends EventEmitter {
       if (byGroup) return { ...byGroup };
     }
 
-    return pending.length === 1 ? { ...pending[0] } : null;
+    return !notifGroupUrl && pending.length === 1 ? { ...pending[0] } : null;
   }
 
   hasReplied(key) {

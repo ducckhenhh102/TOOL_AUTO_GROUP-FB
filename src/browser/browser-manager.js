@@ -59,15 +59,27 @@ export class BrowserManager {
     if (this.manualContexts.has(accountId)) {
       return;
     }
-    const context = await this._launchContext(accountId, false);
-    this.manualContexts.set(accountId, context);
-    context.on('close', () => {
+    this.manualContexts.set(accountId, null);
+    try {
+      const pendingLock = this._accountLocks.get(accountId);
+      if (pendingLock) {
+        await pendingLock.catch(() => {});
+      }
+      if (!this.manualContexts.has(accountId)) return;
+
+      const context = await this._launchContext(accountId, false);
+      this.manualContexts.set(accountId, context);
+      context.on('close', () => {
+        this.manualContexts.delete(accountId);
+        if (onClose) onClose();
+      });
+      const page = context.pages()[0] || (await context.newPage());
+      if (typeof page.goto === 'function') {
+        await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded' }).catch(() => {});
+      }
+    } catch (err) {
       this.manualContexts.delete(accountId);
-      if (onClose) onClose();
-    });
-    const page = context.pages()[0] || (await context.newPage());
-    if (typeof page.goto === 'function') {
-      await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded' }).catch(() => {});
+      throw err;
     }
   }
 

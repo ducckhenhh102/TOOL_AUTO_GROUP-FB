@@ -16,7 +16,7 @@ export function isOwnComment(comment, ownAccounts = []) {
       return true;
     }
     const accName = normalizeText(acc?.fbProfileName || '');
-    if (!commentUrl && commentName && accName && commentName === accName) {
+    if ((!commentUrl || !accUrl) && commentName && accName && commentName === accName) {
       return true;
     }
   }

@@ -6,6 +6,13 @@ function parseUrlSafe(rawUrl) {
   if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
+  if (trimmed.startsWith('/')) {
+    try {
+      return new URL(trimmed, 'https://www.facebook.com');
+    } catch {
+      return null;
+    }
+  }
   const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   try {
     return new URL(withProto);
@@ -58,6 +65,10 @@ export function normalizeProfileUrl(rawUrl) {
   if (cleanPath.toLowerCase() === '/profile.php') {
     const id = url.searchParams.get('id');
     return id ? `https://www.facebook.com/profile.php?id=${id}` : null;
+  }
+  const groupUserMatch = cleanPath.match(/^\/groups\/[^/]+\/user\/(\d+)$/i);
+  if (groupUserMatch) {
+    return `https://www.facebook.com/profile.php?id=${groupUserMatch[1]}`;
   }
   if (cleanPath === '/') return null;
   return `https://www.facebook.com${cleanPath}`;

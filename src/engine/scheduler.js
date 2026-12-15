@@ -66,24 +66,24 @@ export class Scheduler {
       const scanMs = (settings.notificationScanIntervalMinutes || 15) * 60_000;
       if (nowMs - this._lastNotifScanAt >= scanMs) {
         this._lastNotifScanAt = nowMs;
-        await this.workflows.runNotificationAndReplyScan({ includeFallback: true });
+        this.workflows.runNotificationAndReplyScan({ includeFallback: true }).catch(() => {});
       }
 
-      // 2. Daily Multi-Slot Posting
+      // 2. Daily Multi-Slot Posting (non-blocking so 15m reply scans stay responsive)
       for (const slot of settings.dailyPostSlots || []) {
         const triggerKey = `${dateKey}:${slot}`;
         if (this._triggeredSlots.has(triggerKey)) continue;
         const targetMinutes = this._getSlotTargetMinutes(dateKey, slot, settings.slotJitterMinutes ?? 10);
         if (nowMinutes >= targetMinutes) {
           this._triggeredSlots.add(triggerKey);
-          await this.workflows.runDailyPostSlot(slot);
+          this.workflows.runDailyPostSlot(slot).catch(() => {});
         }
       }
 
       // 3. Auto-Bump (every 60m)
       if (nowMs - this._lastBumpAt >= 60 * 60_000) {
         this._lastBumpAt = nowMs;
-        await this.workflows.runAutoBump();
+        this.workflows.runAutoBump().catch(() => {});
       }
     } finally {
       this._ticking = false;

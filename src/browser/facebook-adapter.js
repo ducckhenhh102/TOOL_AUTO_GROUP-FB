@@ -37,7 +37,8 @@ export async function assertAuthenticated(page) {
   }
 
   const bodyText = await page.locator('body').innerText().catch(() => '');
-  if (FB_SELECTORS.checkpointTextRe.test(bodyText)) {
+  const isGroupFeedOrPost = /\/groups\//i.test(url);
+  if (!isGroupFeedOrPost && FB_SELECTORS.checkpointTextRe.test(bodyText)) {
     throw new CheckpointError('Phát hiện màn hình xác minh / CAPTCHA của Facebook', 'CHECKPOINT');
   }
 }
@@ -57,10 +58,16 @@ export class FacebookAdapter {
     const identity = await page.evaluate(() => {
       const links = Array.from(document.querySelectorAll('a[href]'));
       for (const a of links) {
-        const href = a.getAttribute('href') || '';
+        const rawHref = a.getAttribute('href') || '';
+        let resolved = rawHref;
+        try {
+          resolved = new URL(rawHref, location.href).toString();
+        } catch {
+          continue;
+        }
         const label = (a.getAttribute('aria-label') || a.innerText || '').trim();
-        if ((/profile\.php\?id=\d+/i.test(href) || /^https:\/\/(www\.)?facebook\.com\/[a-z0-9.]+$/i.test(href)) && label) {
-          return { href, label };
+        if ((/profile\.php\?id=\d+/i.test(resolved) || /^https:\/\/(www\.)?facebook\.com\/[a-z0-9.]+\/?$/i.test(resolved)) && label) {
+          return { href: resolved, label };
         }
       }
       return { href: '', label: '' };
@@ -105,8 +112,6 @@ export class FacebookAdapter {
         // ignore non-text responses
       }
     };
-    page.on('response', onResponse);
-
     try {
       await page.goto(groupUrl, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(500);
@@ -145,6 +150,7 @@ export class FacebookAdapter {
       if (!submitBtn) {
         throw new Error('Không tìm thấy nút Đăng bài');
       }
+      page.on('response', onResponse);
       await submitBtn.click();
       await page.waitForTimeout(1200);
 
@@ -175,7 +181,7 @@ export class FacebookAdapter {
 
       return {
         status: 'TRACKED',
-        postUrl: capturedPostUrl || groupUrl,
+        postUrl: capturedPostUrl || '',
       };
     } finally {
       page.off('response', onResponse);
@@ -228,11 +234,19 @@ export class FacebookAdapter {
     return page.evaluate(() => {
       const articles = Array.from(document.querySelectorAll('[role="article"]'));
       return articles
+        .filter((el) => !el.querySelector('[data-testid="comment-box-main"]'))
+        .filter((el) => !el.parentElement?.closest('[role="article"]'))
         .map((el) => {
           const cid = el.getAttribute('data-comment-id') || '';
           const authorLink = el.querySelector('a[href]');
           const authorName = (authorLink?.innerText || '').trim();
-          const authorUrl = authorLink?.getAttribute('href') || '';
+          const rawHref = authorLink?.getAttribute('href') || '';
+          let authorUrl = rawHref;
+          try {
+            if (rawHref) authorUrl = new URL(rawHref, location.href).toString();
+          } catch {
+            // keep rawHref
+          }
           const textNode = el.querySelector('[data-comment-text], [dir="auto"]');
           const text = (textNode?.innerText || '').trim();
           const nestedCount = el.querySelectorAll('[role="article"]').length;

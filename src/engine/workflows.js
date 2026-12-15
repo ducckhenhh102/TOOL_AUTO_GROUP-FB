@@ -33,6 +33,29 @@ export class WorkflowRunner {
     this.now = now;
   }
 
+  _isInterrupted(accountId) {
+    const s = this.store.getSettings();
+    const acc = this.store.getAccount(accountId);
+    return Boolean(
+      s.masterPaused ||
+        !acc ||
+        !acc.enabled ||
+        acc.status === 'PAUSED' ||
+        this.browserManager.isManualLoginActive(accountId)
+    );
+  }
+
+  async _interruptibleSleep(accountId, totalMs) {
+    let remaining = totalMs;
+    while (remaining > 0) {
+      if (this._isInterrupted(accountId)) return false;
+      const step = Math.min(remaining, 1000);
+      await this.sleep(step);
+      remaining -= step;
+    }
+    return !this._isInterrupted(accountId);
+  }
+
   _activeAccounts() {
     return this.store
       .listAccounts()
@@ -66,6 +89,7 @@ export class WorkflowRunner {
 
             await this.browserManager.withAccountPage(acc.id, { headless: settings.headless }, async (page) => {
               for (let i = 0; i < dueGroups.length; i++) {
+                if (this._isInterrupted(acc.id)) break;
                 const grp = dueGroups[i];
                 const stats = this.store.getDailyStats(acc.id, dateKey);
                 if (!hasQuota(stats, 'post', settings)) {
@@ -138,7 +162,8 @@ export class WorkflowRunner {
                 }
 
                 if (i < dueGroups.length - 1) {
-                  await this.sleep(randomBetweenMs(settings.postDelayMinSec, settings.postDelayMaxSec, this.rng));
+                  const ok = await this._interruptibleSleep(acc.id, randomBetweenMs(settings.postDelayMinSec, settings.postDelayMaxSec, this.rng));
+                  if (!ok) break;
                 }
               }
             });
@@ -183,7 +208,7 @@ export class WorkflowRunner {
               const { commentNotifications, approvalNotifications } = await this.adapter.scanNotifications(page);
 
               for (const approval of approvalNotifications) {
-                const matched = this.store.findPendingPostMatch(acc.id, approval.text);
+                const matched = this.store.findPendingPostMatch(acc.id, approval.text, '', approval.href);
                 if (matched) {
                   this.store.updatePost(matched.id, {
                     status: 'TRACKED',
@@ -205,9 +230,10 @@ export class WorkflowRunner {
               for (const notif of commentNotifications) {
                 const notifBase = normalizeUrlBase(notif.href);
                 const notifGroup = normalizeGroupUrl(notif.href);
-                const matchedPost = accPosts.find(
-                  (p) => normalizeUrlBase(p.postUrl) === notifBase || (notifGroup && normalizeGroupUrl(p.groupUrl) === notifGroup && notifBase.includes('/posts/'))
-                );
+                let matchedPost = accPosts.find((p) => normalizeUrlBase(p.postUrl) === notifBase);
+                if (!matchedPost && notifGroup && notifBase.includes('/posts/')) {
+                  matchedPost = accPosts.find((p) => normalizeGroupUrl(p.groupUrl) === notifGroup);
+                }
                 if (matchedPost) {
                   targetPostsMap.set(matchedPost.id, matchedPost);
                 }
@@ -232,8 +258,10 @@ export class WorkflowRunner {
 
                 const comments = await this.adapter.extractPostComments(page, post.postUrl);
                 this.store.updatePost(post.id, { lastScannedAt: this.now() });
+                let currentReplyCount = post.replyCount || 0;
 
                 for (const c of comments) {
+                  if (this._isInterrupted(acc.id)) break;
                   if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'reply', settings)) break;
                   const decision = shouldReplyToComment(c, post.id, allAccounts, this.store.getRepliedKeySet());
                   if (!decision.reply) continue;
@@ -244,10 +272,11 @@ export class WorkflowRunner {
 
                   const ok = await this.adapter.replyToComment(page, post.postUrl, c, picked.renderedText);
                   if (ok) {
+                    currentReplyCount += 1;
                     this.store.recordReply(decision.key, { postId: post.id, authorName: c.authorName });
                     this.store.incrementDailyStat(acc.id, 'reply', dateKey);
                     this.store.updatePost(post.id, {
-                      replyCount: (post.replyCount || 0) + 1,
+                      replyCount: currentReplyCount,
                       lastCustomerCommentAt: this.now(),
                     });
                     summary.replied += 1;
@@ -257,7 +286,8 @@ export class WorkflowRunner {
                       flow: 'reply',
                       message: `Đã trả lời bình luận của "${c.authorName || 'khách'}" trên "${post.groupName || post.postUrl}".`,
                     });
-                    await this.sleep(randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng));
+                    const keepGoing = await this._interruptibleSleep(acc.id, randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng));
+                    if (!keepGoing) break;
                   }
                 }
               }

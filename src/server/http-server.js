@@ -135,6 +135,9 @@ export function createHttpServer({ store, browserManager, adapter, queue, workfl
             });
             return sendJson(res, 200, { ok: true, account: updated });
           }
+          if (check.errorCode === 'PROFILE_LOCKED') {
+            return sendJson(res, 200, { ok: false, error: check.message });
+          }
           store.setAccountStatus(id, 'NEEDS_ATTENTION', check.message || 'Cần kiểm tra lại');
           return sendJson(res, 200, { ok: false, error: check.message });
         }
