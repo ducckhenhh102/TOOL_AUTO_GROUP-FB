@@ -11,7 +11,7 @@ import { AccountQueueManager } from '../src/engine/account-queue.js';
 import { WorkflowRunner } from '../src/engine/workflows.js';
 
 function startRealStyleFbServer() {
-  const state = { repliedText: '' };
+  const state = { repliedText: '', bumpedText: '' };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -38,6 +38,12 @@ function startRealStyleFbServer() {
             <div role="article">
               <div><a href="https://www.facebook.com/profile.php?id=1000555666">Nguyễn Đức</a></div>
               <div dir="auto">chuyên xe ghép hnoi-tbinh</div>
+              <div role="textbox" contenteditable="true" aria-label="Bình luận dưới tên Pipi" onkeydown="
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  fetch('/api/bump-ok', { method: 'POST', body: this.innerText });
+                }
+              "></div>
               <div class="comments-wrap">
                 <div class="comment-row">
                   <div role="article" aria-label="Bình luận của Trần Khách cách đây 2 phút">
@@ -82,6 +88,16 @@ function startRealStyleFbServer() {
       return;
     }
 
+    if (url.pathname === '/api/bump-ok' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        state.bumpedText = body;
+        res.end('ok');
+      });
+      return;
+    }
+
     res.end('<html><body>OK</body></html>');
   });
 
@@ -115,6 +131,10 @@ test('extractPostComments, replyToComment, and detectProfileIdentity work on nes
       const ok = await adapter.replyToComment(page, postUrl, comments[0], 'Liên hệ 08.854.523 nhé!');
       assert.equal(ok, true);
       assert.equal(state.repliedText, 'Liên hệ 08.854.523 nhé!');
+
+      const bumped = await adapter.bumpPost(page, postUrl, 'Up bài xe ghép ạ');
+      assert.equal(bumped, true);
+      assert.equal(state.bumpedText, 'Up bài xe ghép ạ');
     });
   } finally {
     await bm.closeAll();

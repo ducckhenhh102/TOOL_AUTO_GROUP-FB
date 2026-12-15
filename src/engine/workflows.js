@@ -376,7 +376,7 @@ export class WorkflowRunner {
     return summary;
   }
 
-  async runAutoBump() {
+  async runAutoBump({ manual = false } = {}) {
     const settings = this.store.getSettings();
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
@@ -388,6 +388,8 @@ export class WorkflowRunner {
       this.store.addLog({ level: 'warn', flow: 'bump', message: 'Chưa có mẫu bình luận đẩy bài nào được bật.' });
       return summary;
     }
+
+    const bumpRules = manual ? { ...settings, bumpIdleHours: 0 } : settings;
 
     await Promise.all(
       activeAccounts.map((acc) =>
@@ -402,13 +404,22 @@ export class WorkflowRunner {
 
             const candidates = [];
             for (const grp of accGroups) {
-              const cand = selectBumpCandidateForGroup(allPosts, grp.id, dateKey, bumpedKeys, nowMs, settings);
+              const cand = selectBumpCandidateForGroup(allPosts, grp.id, dateKey, bumpedKeys, nowMs, bumpRules);
               if (cand) candidates.push({ grp, post: cand });
             }
-            if (candidates.length === 0) return;
+            if (candidates.length === 0) {
+              this.store.addLog({
+                level: 'info',
+                accountId: acc.id,
+                flow: 'bump',
+                message: `Không có bài cũ nào đủ điều kiện đẩy cho "${acc.name}" (mỗi nhóm tối đa 1 bài/ngày trong ${settings.bumpWindowHours || 24} giờ gần nhất).`,
+              });
+              return;
+            }
 
             await this.browserManager.withAccountPage(acc.id, { headless: settings.headless }, async (page) => {
               for (let i = 0; i < candidates.length; i++) {
+                if (this._isInterrupted(acc.id)) break;
                 const { grp, post } = candidates[i];
                 if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'bump', settings)) {
                   this.store.addLog({
@@ -440,8 +451,19 @@ export class WorkflowRunner {
                     message: `Đã bình luận đẩy bài cũ tại nhóm "${grp.name}".`,
                   });
                   if (i < candidates.length - 1) {
-                    await this.sleep(randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng));
+                    const keepGoing = await this._interruptibleSleep(
+                      acc.id,
+                      randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng)
+                    );
+                    if (!keepGoing) break;
                   }
+                } else {
+                  this.store.addLog({
+                    level: 'warn',
+                    accountId: acc.id,
+                    flow: 'bump',
+                    message: `Không tìm thấy ô bình luận trên bài của nhóm "${grp.name}".`,
+                  });
                 }
               }
             });

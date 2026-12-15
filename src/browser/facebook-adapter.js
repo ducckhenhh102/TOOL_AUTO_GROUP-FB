@@ -277,15 +277,16 @@ export class FacebookAdapter {
 
   async extractPostComments(page, postUrl) {
     await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(isLocalFixture(page) ? 300 : 3000);
     await assertAuthenticated(page);
+    await humanScroll(page);
 
-    const filterBtn = await firstVisible(page, FB_SELECTORS.commentFilterButton, 1000);
+    const filterBtn = await firstVisible(page, FB_SELECTORS.commentFilterButton, 1500);
     if (filterBtn) {
       await filterBtn.click().catch(() => {});
-      const allOpt = await firstVisible(page, FB_SELECTORS.allCommentsOption, 1000);
+      const allOpt = await firstVisible(page, FB_SELECTORS.allCommentsOption, 1500);
       if (allOpt) await allOpt.click().catch(() => {});
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(isLocalFixture(page) ? 200 : 1500);
     }
 
     return page.evaluate(() => {
@@ -395,7 +396,11 @@ export class FacebookAdapter {
         box = art.locator('..').locator('[role="textbox"][contenteditable="true"]').first();
       }
       if (!(await box.isVisible({ timeout: 1000 }).catch(() => false))) {
-        box = page.locator('[role="textbox"][aria-label*="Phản hồi"], [role="textbox"][aria-label*="Reply"]').last();
+        box = page
+          .locator(
+            '[role="textbox"][aria-label*="Phản hồi"], [role="textbox"][aria-label*="Trả lời"], [role="textbox"][aria-label*="Reply"]'
+          )
+          .last();
       }
 
       await box.waitFor({ state: 'visible', timeout: 3000 });
@@ -418,26 +423,28 @@ export class FacebookAdapter {
 
   async bumpPost(page, postUrl, bumpText) {
     await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(isLocalFixture(page) ? 300 : 3000);
     await assertAuthenticated(page);
 
-    const box = await firstVisible(page, FB_SELECTORS.mainCommentBox, 3000);
+    await humanScroll(page);
+    const box = await firstVisible(page, FB_SELECTORS.mainCommentBox, 4000);
     if (!box) return false;
 
-    await humanPause(page, 1200, 2600);
-    await humanScroll(page);
+    await humanPause(page, 800, 1800);
     await humanType(page, box, bumpText);
     await humanPause(page, 600, 1300);
 
     const sendBtn = page
-      .locator('[data-testid="comment-box-main"] button:has-text("Gửi"), [data-testid="comment-box-main"] button:has-text("Send")')
+      .locator(
+        '[data-testid="comment-box-main"] button:has-text("Gửi"), [data-testid="comment-box-main"] button:has-text("Send"), [aria-label="Bình luận"][role="button"]'
+      )
       .first();
-    if (await sendBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+    if (await sendBtn.isVisible({ timeout: 800 }).catch(() => false)) {
       await sendBtn.click();
     } else {
       await box.press('Enter');
     }
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(isLocalFixture(page) ? 400 : 1200);
     await humanPause(page, 1800, 3500);
     return true;
   }

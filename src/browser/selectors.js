@@ -53,9 +53,13 @@ export const FB_SELECTORS = {
   ],
   mainCommentBox: [
     '[data-testid="comment-box-main"] [role="textbox"][contenteditable="true"]',
+    '[role="textbox"][aria-label*="Bình luận dưới tên"]',
+    '[role="textbox"][aria-label*="Comment as"]',
     '[role="textbox"][aria-label*="Viết bình luận"]',
     '[role="textbox"][aria-label*="Write a comment"]',
+    '[role="textbox"][aria-label*="Write a public comment"]',
     '[role="textbox"][aria-label*="Write an answer"]',
+    '[role="main"] [role="textbox"][contenteditable="true"]',
   ],
   notifCommentRe: /đã bình luận|bình luận về bài viết|commented on your post|replied to a comment|mentioned you in a comment/i,
   notifApprovalRe: /đã phê duyệt bài viết|đã duyệt bài viết|approved your post/i,

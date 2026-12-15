@@ -255,7 +255,7 @@ export function createHttpServer({ store, browserManager, adapter, queue, workfl
         return sendJson(res, 202, { ok: true });
       }
       if (method === 'POST' && pathname === '/api/actions/bump-now') {
-        workflows.runAutoBump().catch(() => {});
+        workflows.runAutoBump({ manual: true }).catch(() => {});
         return sendJson(res, 202, { ok: true });
       }
 
