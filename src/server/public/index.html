@@ -114,12 +114,39 @@
         <header class="page-head">
           <div>
             <h1>Danh sách nhóm Facebook</h1>
-            <p class="page-sub">Dán hàng loạt link nhóm — hệ thống tự làm sạch link và lọc trùng</p>
+            <p class="page-sub">Tự quét danh sách nhóm đã tham gia rồi tick chọn, hoặc dán link thủ công</p>
           </div>
         </header>
+
         <div class="card">
-          <h2>Thêm nhanh danh sách nhóm</h2>
-          <form id="form-bulk-groups" class="stack-form">
+          <div class="card-head">
+            <div>
+              <h2>Quét tự động nhóm đã tham gia</h2>
+              <p class="muted">Tool sẽ tự mở Facebook của nick này, lấy danh sách nhóm để bạn tick chọn</p>
+            </div>
+          </div>
+          <div class="inline-form">
+            <select id="scan-group-account" style="max-width:280px;"></select>
+            <button type="button" class="btn btn-primary" id="btn-scan-groups">Quét nhóm của nick này</button>
+            <span class="muted" id="scan-groups-status"></span>
+          </div>
+
+          <div id="scanned-groups-panel" class="scanned-panel hidden">
+            <div class="scanned-toolbar">
+              <input type="text" id="scanned-groups-search" placeholder="Tìm nhanh theo tên nhóm..." style="max-width:300px;" />
+              <div class="actions-row">
+                <button type="button" class="btn btn-outline btn-sm" id="btn-scan-select-all">Chọn tất cả chưa thêm</button>
+                <button type="button" class="btn btn-outline btn-sm" id="btn-scan-clear-all">Bỏ chọn</button>
+                <button type="button" class="btn btn-ok btn-sm" id="btn-scan-import">Thêm (0) nhóm đã tick</button>
+              </div>
+            </div>
+            <div id="scanned-groups-list" class="scanned-list"></div>
+          </div>
+        </div>
+
+        <details class="card">
+          <summary class="details-summary">Hoặc dán link nhóm thủ công</summary>
+          <form id="form-bulk-groups" class="stack-form" style="margin-top:14px;">
             <div class="field" style="max-width:340px;">
               <label>Gán cho tài khoản phụ trách</label>
               <select id="bulk-group-account" required></select>
@@ -129,10 +156,11 @@
               <textarea id="bulk-group-urls" rows="4" placeholder="https://www.facebook.com/groups/tennhom1&#10;https://www.facebook.com/groups/tennhom2"></textarea>
             </div>
             <div>
-              <button type="submit" class="btn btn-primary">+ Thêm các nhóm này</button>
+              <button type="submit" class="btn btn-outline">+ Thêm các nhóm đã dán</button>
             </div>
           </form>
-        </div>
+        </details>
+
         <div class="card table-card">
           <table class="table">
             <thead>

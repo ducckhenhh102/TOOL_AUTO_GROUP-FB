@@ -254,9 +254,11 @@ export class Store extends EventEmitter {
     return { ...group };
   }
 
-  addGroupsBulk(urls, accountId) {
+  addGroupsBulk(itemsOrUrls, accountId) {
     const added = [];
-    for (const rawUrl of urls) {
+    for (const entry of itemsOrUrls) {
+      const rawUrl = typeof entry === 'string' ? entry : entry?.url;
+      const customName = typeof entry === 'string' ? '' : String(entry?.name || '').trim();
       const url = normalizeGroupUrl(rawUrl);
       if (!url) continue;
       const exists = this.data.groups.some((g) => g.url === url && g.accountId === accountId);
@@ -264,7 +266,7 @@ export class Store extends EventEmitter {
       const group = {
         id: `grp_${crypto.randomUUID().slice(0, 8)}`,
         url,
-        name: url.split('/groups/')[1] || url,
+        name: customName || url.split('/groups/')[1] || url,
         accountId,
         enabled: true,
         lastPostedAt: null,

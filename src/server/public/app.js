@@ -1,5 +1,7 @@
 let state = null;
 let currentSlots = ['08:30', '14:00', '19:30'];
+let scannedGroups = [];
+let scannedSelected = new Set();
 
 const STATUS_LABELS = {
   NOT_LOGGED_IN: ['Chưa đăng nhập', 'badge-muted'],
@@ -185,8 +187,10 @@ function renderAccounts() {
   }
 
   const options = state.accounts.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('');
-  document.getElementById('bulk-group-account').innerHTML = options || '<option value="">-- Thêm tài khoản trước --</option>';
-  document.getElementById('manual-post-account').innerHTML = options || '<option value="">-- Thêm tài khoản trước --</option>';
+  const fallbackOpt = '<option value="">-- Thêm tài khoản trước --</option>';
+  document.getElementById('scan-group-account').innerHTML = options || fallbackOpt;
+  document.getElementById('bulk-group-account').innerHTML = options || fallbackOpt;
+  document.getElementById('manual-post-account').innerHTML = options || fallbackOpt;
 }
 
 function renderGroups() {
@@ -464,6 +468,101 @@ document.getElementById('form-bulk-groups').onsubmit = async (e) => {
   const res = await api('/api/groups/bulk', 'POST', { accountId, rawText });
   document.getElementById('bulk-group-urls').value = '';
   showToast(`Đã thêm ${res.added.length} nhóm mới`);
+};
+
+function renderScannedGroups() {
+  const panel = document.getElementById('scanned-groups-panel');
+  const listEl = document.getElementById('scanned-groups-list');
+  const importBtn = document.getElementById('btn-scan-import');
+  const query = (document.getElementById('scanned-groups-search').value || '').trim().toLowerCase();
+
+  if (scannedGroups.length === 0) {
+    panel.classList.add('hidden');
+    return;
+  }
+  panel.classList.remove('hidden');
+
+  const filtered = scannedGroups.filter(
+    (g) => !query || g.name.toLowerCase().includes(query) || g.url.toLowerCase().includes(query)
+  );
+  importBtn.textContent = `Thêm (${scannedSelected.size}) nhóm đã tick`;
+  importBtn.disabled = scannedSelected.size === 0;
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<div class="muted">Không tìm thấy nhóm phù hợp.</div>';
+    return;
+  }
+
+  listEl.innerHTML = filtered
+    .map((g) => {
+      const checked = scannedSelected.has(g.url);
+      return `
+      <label class="scanned-item ${checked ? 'selected' : ''} ${g.alreadyAdded ? 'added' : ''}">
+        <input type="checkbox" ${checked ? 'checked' : ''} ${g.alreadyAdded ? 'disabled' : ''} onchange="toggleScannedGroup('${esc(g.url)}', this.checked)" />
+        <div class="scanned-info">
+          <div class="scanned-name">${esc(g.name)} ${g.alreadyAdded ? '<span class="badge badge-muted">Đã có</span>' : ''}</div>
+          <div class="scanned-url">${esc(g.url)}</div>
+        </div>
+      </label>`;
+    })
+    .join('');
+}
+
+window.toggleScannedGroup = (url, checked) => {
+  if (checked) scannedSelected.add(url);
+  else scannedSelected.delete(url);
+  renderScannedGroups();
+};
+
+document.getElementById('scanned-groups-search').oninput = () => renderScannedGroups();
+
+document.getElementById('btn-scan-select-all').onclick = () => {
+  for (const g of scannedGroups) {
+    if (!g.alreadyAdded) scannedSelected.add(g.url);
+  }
+  renderScannedGroups();
+};
+
+document.getElementById('btn-scan-clear-all').onclick = () => {
+  scannedSelected.clear();
+  renderScannedGroups();
+};
+
+document.getElementById('btn-scan-groups').onclick = async () => {
+  const accountId = document.getElementById('scan-group-account').value;
+  if (!accountId) return showToast('Vui lòng thêm và đăng nhập tài khoản trước');
+  const btn = document.getElementById('btn-scan-groups');
+  const status = document.getElementById('scan-groups-status');
+  btn.disabled = true;
+  status.textContent = 'Đang mở Chrome quét danh sách nhóm... vui lòng chờ 10–20 giây';
+  try {
+    const res = await api(`/api/accounts/${accountId}/scan-groups`, 'POST');
+    scannedGroups = res.groups || [];
+    scannedSelected.clear();
+    status.textContent = `Đã tìm thấy ${scannedGroups.length} nhóm. Hãy tick chọn các nhóm bạn muốn đăng bài.`;
+    renderScannedGroups();
+    if (scannedGroups.length === 0) {
+      showToast('Không tìm thấy nhóm nào — hãy kiểm tra xem nick đã đăng nhập Facebook chưa');
+    }
+  } catch (err) {
+    status.textContent = '';
+    showToast(err.message);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+document.getElementById('btn-scan-import').onclick = async () => {
+  const accountId = document.getElementById('scan-group-account').value;
+  const items = scannedGroups.filter((g) => scannedSelected.has(g.url));
+  if (items.length === 0) return;
+  const res = await api('/api/groups/bulk', 'POST', { accountId, items });
+  for (const g of scannedGroups) {
+    if (scannedSelected.has(g.url)) g.alreadyAdded = true;
+  }
+  scannedSelected.clear();
+  renderScannedGroups();
+  showToast(`Đã thêm ${res.added.length} nhóm đã tick!`);
 };
 
 document.getElementById('btn-preview-spintax').onclick = async () => {

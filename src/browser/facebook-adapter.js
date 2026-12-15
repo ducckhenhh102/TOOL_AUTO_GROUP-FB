@@ -372,4 +372,73 @@ export class FacebookAdapter {
     await humanPause(page, 1800, 3500);
     return true;
   }
+
+  async scanJoinedGroups(page, baseUrl = 'https://www.facebook.com') {
+    await page.goto(`${baseUrl}/groups/joins/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(800);
+    await assertAuthenticated(page);
+
+    if (!isLocalFixture(page)) {
+      await humanPause(page, 1200, 2200);
+      let prevCount = 0;
+      for (let i = 0; i < 8; i++) {
+        await page.evaluate(() => window.scrollBy(0, 900)).catch(() => {});
+        await humanPause(page, 900, 1600);
+        const curCount = await page.locator('a[href*="/groups/"]').count().catch(() => 0);
+        if (i >= 2 && curCount === prevCount) break;
+        prevCount = curCount;
+      }
+    }
+
+    const rawItems = await page.evaluate(() => {
+      const root = document.querySelector('[role="main"]') || document.body;
+      const links = Array.from(root.querySelectorAll('a[href*="/groups/"]'));
+      return links.map((a) => {
+        const rawHref = a.getAttribute('href') || '';
+        const text = (a.innerText || a.getAttribute('aria-label') || '').trim();
+        return { rawHref, text };
+      });
+    });
+
+    const RESERVED_SLUGS = new Set([
+      'feed',
+      'discover',
+      'joins',
+      'notifications',
+      'create',
+      'search',
+      'categories',
+      'your_groups',
+    ]);
+    const GENERIC_LABELS = /^(xem nhóm|view group|truy cập nhóm|visit group|đã tham gia|joined|mở nhóm)$/i;
+
+    const map = new Map();
+    for (const item of rawItems) {
+      let href = item.rawHref;
+      if (href.startsWith('/')) href = `https://www.facebook.com${href}`;
+      const canonical = normalizeGroupUrl(href);
+      if (!canonical) continue;
+      const slug = canonical.split('/groups/')[1]?.toLowerCase() || '';
+      if (!slug || RESERVED_SLUGS.has(slug)) continue;
+
+      const rawFirstLine = item.text
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .find((s) => s && !GENERIC_LABELS.test(s));
+      const firstLine = rawFirstLine
+        ? rawFirstLine.replace(/\s*(hoạt động gần nhất|lần hoạt động gần nhất|last active).*$/i, '').trim()
+        : '';
+
+      if (!map.has(canonical)) {
+        map.set(canonical, { url: canonical, name: firstLine || slug });
+      } else if (firstLine) {
+        const existing = map.get(canonical);
+        if (existing.name === slug || GENERIC_LABELS.test(existing.name)) {
+          existing.name = firstLine;
+        }
+      }
+    }
+
+    return Array.from(map.values());
+  }
 }

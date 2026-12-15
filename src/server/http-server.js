@@ -145,6 +145,32 @@ export function createHttpServer({ store, browserManager, adapter, queue, workfl
           queue.resumeAccount(id);
           return sendJson(res, 200, { ok: true });
         }
+        if (sub === 'scan-groups' && method === 'POST') {
+          if (browserManager.isManualLoginActive(id)) {
+            return sendJson(res, 409, { ok: false, error: 'Chrome đang mở để đăng nhập thủ công. Hãy bấm "Xác nhận đã đăng nhập" trước.' });
+          }
+          try {
+            const scanned = await browserManager.withAccountPage(
+              id,
+              { headless: store.getSettings().headless },
+              (page) => adapter.scanJoinedGroups(page)
+            );
+            const existingUrls = new Set(
+              store
+                .listGroups()
+                .filter((g) => g.accountId === id)
+                .map((g) => g.url)
+            );
+            const groups = scanned.map((g) => ({ ...g, alreadyAdded: existingUrls.has(g.url) }));
+            store.addLog({ level: 'info', accountId: id, message: `Đã quét được ${groups.length} nhóm Facebook đã tham gia.` });
+            return sendJson(res, 200, { ok: true, groups });
+          } catch (err) {
+            if (err.code === 'CHECKPOINT' || err.code === 'LOGGED_OUT') {
+              store.setAccountStatus(id, 'NEEDS_ATTENTION', err.message);
+            }
+            return sendJson(res, 400, { ok: false, error: err.message || 'Không thể quét danh sách nhóm' });
+          }
+        }
       }
 
       // Groups
@@ -156,9 +182,9 @@ export function createHttpServer({ store, browserManager, adapter, queue, workfl
       }
       if (method === 'POST' && pathname === '/api/groups/bulk') {
         const body = await readBody(req);
-        const urls = parseBulkGroupUrls(body.rawText || '');
-        const added = store.addGroupsBulk(urls, body.accountId || '');
-        return sendJson(res, 201, { added, totalParsed: urls.length });
+        const entries = Array.isArray(body.items) && body.items.length > 0 ? body.items : parseBulkGroupUrls(body.rawText || '');
+        const added = store.addGroupsBulk(entries, body.accountId || '');
+        return sendJson(res, 201, { added, totalParsed: entries.length });
       }
       const grpMatch = pathname.match(/^\/api\/groups\/([^/]+)$/);
       if (grpMatch) {
