@@ -21,7 +21,7 @@ export class RealtimeWatcher {
     browserManager,
     workflows,
     homeUrl = 'https://www.facebook.com/',
-    pollIntervalMs = 2500,
+    pollIntervalMs = 1500,
     now = Date.now,
   }) {
     this.store = store;
@@ -36,6 +36,78 @@ export class RealtimeWatcher {
     this._lastBellCount = new Map();
     this._inFlightBellScan = new Set();
     this._initializedAccounts = new Set();
+    this._attachedPages = new WeakSet();
+  }
+
+  _dispatchRealtimeNotif(accountId, notif) {
+    const cid = extractCommentIdFromUrl(notif.href);
+    const key = cid || notif.href;
+    if (this._seenToastKeys.has(key) || (cid && this.store.hasReplied(cid))) return false;
+    this._seenToastKeys.add(key);
+    if (this._seenToastKeys.size > 500) {
+      const first = this._seenToastKeys.values().next().value;
+      this._seenToastKeys.delete(first);
+    }
+    if (typeof this.workflows.handleRealtimeCommentNotification === 'function') {
+      this.workflows.handleRealtimeCommentNotification(accountId, notif).catch(() => {});
+    }
+    return true;
+  }
+
+  _attachNetworkListener(accountId, page) {
+    if (!page || typeof page.on !== 'function' || this._attachedPages.has(page)) return;
+    this._attachedPages.add(page);
+    page.on('response', async (res) => {
+      try {
+        if (!res.url().includes('/api/graphql') || res.status() !== 200) return;
+        const body = await res.text();
+        if (!body.includes('group_comment') && !body.includes('comment_id=')) return;
+        const unescaped = body.replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+        const matches = unescaped.match(/https:\/\/(?:www\.|m\.)?facebook\.com\/groups\/[^"\\'\s]+(?:notif_t=group_comment|comment_id=\d+)[^"\\'\s]*/g);
+        if (!matches) return;
+        for (const href of matches) {
+          if (href.includes('notif_t=group_comment') || (href.includes('post_id=') && href.includes('comment_id='))) {
+            this._dispatchRealtimeNotif(accountId, { href, text: 'Thông báo bình luận mới (Real-time)' });
+          }
+        }
+      } catch {
+        // ignore non-text / closed responses
+      }
+    });
+  }
+
+  async _readInPageBellDropdown(accountId, page) {
+    try {
+      const bell = page.locator('[aria-label*="Thông báo"], [aria-label*="Notifications"]').first();
+      if (!(await bell.isVisible({ timeout: 800 }).catch(() => false))) return 0;
+      await bell.click().catch(() => {});
+      await page
+        .waitForSelector('a[href*="notif_t=group_comment"], [role="dialog"] a[href*="comment_id="]', { timeout: 1800 })
+        .catch(() => {});
+      const items = await page.evaluate(() => {
+        const root = document.querySelector('[role="dialog"]') || document.body;
+        const links = Array.from(root.querySelectorAll('a[href*="/groups/"]'));
+        return links
+          .map((a) => ({
+            href: new URL(a.getAttribute('href') || '', location.href).toString(),
+            text: (a.innerText || '').trim(),
+          }))
+          .filter(
+            (x) =>
+              x.href.includes('notif_t=group_comment') ||
+              (x.href.includes('comment_id=') && /bình luận|comment/i.test(x.text))
+          )
+          .slice(0, 6);
+      });
+      await page.keyboard.press('Escape').catch(() => {});
+      let dispatched = 0;
+      for (const item of items) {
+        if (this._dispatchRealtimeNotif(accountId, item)) dispatched += 1;
+      }
+      return dispatched;
+    } catch {
+      return 0;
+    }
   }
 
   start() {
@@ -126,6 +198,7 @@ export class RealtimeWatcher {
           await entry.watcherPage.waitForTimeout?.(1500);
         }
         await assertAuthenticated(entry.watcherPage);
+        this._attachNetworkListener(accountId, entry.watcherPage);
         this._initializedAccounts.add(accountId);
         const acc = this.store.getAccount(accountId);
         this.store.addLog({
@@ -174,10 +247,11 @@ export class RealtimeWatcher {
     // Pure local DOM inspection (ZERO network requests to Facebook)
     const signals = await page
       .evaluate(() => {
-        // Signal 1: live notification toast links for group comments
+        // Signal 1: live visible notification toast links for group comments
         const links = Array.from(document.querySelectorAll('a[href*="comment_id="], a[href*="notif_t=group_comment"]'));
         const toasts = [];
         for (const a of links) {
+          if (!a.offsetParent) continue;
           const href = a.getAttribute('href') || '';
           const txt = (a.innerText || '').trim();
           if (href.includes('/groups/') && (href.includes('notif_t=group_comment') || href.includes('comment_id='))) {
@@ -209,21 +283,12 @@ export class RealtimeWatcher {
     // Handle Signal 1: instant toast hits
     let handledToast = false;
     for (const toast of signals.toasts) {
-      const cid = extractCommentIdFromUrl(toast.href);
-      const key = cid || toast.href;
-      if (this._seenToastKeys.has(key) || (cid && this.store.hasReplied(cid))) continue;
-      this._seenToastKeys.add(key);
-      if (this._seenToastKeys.size > 500) {
-        const first = this._seenToastKeys.values().next().value;
-        this._seenToastKeys.delete(first);
-      }
-      handledToast = true;
-      if (typeof this.workflows.handleRealtimeCommentNotification === 'function') {
-        this.workflows.handleRealtimeCommentNotification(accountId, toast).catch(() => {});
+      if (this._dispatchRealtimeNotif(accountId, toast)) {
+        handledToast = true;
       }
     }
 
-    // Handle Signal 2: Notification Bell count increased
+    // Handle Signal 2: Notification Bell count increased -> read warm in-page bell dropdown first!
     if (typeof signals.bellCount === 'number') {
       const prev = this._lastBellCount.get(accountId);
       this._lastBellCount.set(accountId, signals.bellCount);
@@ -233,13 +298,18 @@ export class RealtimeWatcher {
           level: 'info',
           accountId,
           flow: 'reply',
-          message: `Real-time: Chuông thông báo tăng (${prev} → ${signals.bellCount}), kiểm tra bình luận mới ngay...`,
+          message: `Real-time: Chuông thông báo tăng (${prev} → ${signals.bellCount}), đọc nhanh bảng thông báo...`,
         });
-        Promise.resolve(this.workflows.runNotificationAndReplyScan({ includeFallback: false }))
-          .catch(() => {})
-          .finally(() => {
-            this._inFlightBellScan.delete(accountId);
-          });
+        try {
+          const fastCount = await this._readInPageBellDropdown(accountId, page);
+          if (fastCount === 0) {
+            await this.workflows.runNotificationAndReplyScan({ includeFallback: false });
+          }
+        } catch {
+          // logged by workflow/queue
+        } finally {
+          this._inFlightBellScan.delete(accountId);
+        }
       }
     }
   }

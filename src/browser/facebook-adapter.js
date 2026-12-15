@@ -33,24 +33,26 @@ async function humanScroll(page) {
   await humanPause(page, 600, 1400);
 }
 
-async function humanType(page, locator, text) {
+async function humanType(page, locator, text, { fast = false } = {}) {
   await locator.click();
   if (isLocalFixture(page)) {
     await locator.fill(text);
     return;
   }
+  const minD = fast ? 18 : 35;
+  const spread = fast ? 26 : 65;
   const lines = String(text || '').split('\n');
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     for (const ch of line) {
-      const delay = Math.round(35 + Math.random() * 65);
+      const delay = Math.round(minD + Math.random() * spread);
       await page.keyboard.type(ch, { delay });
     }
     if (i < lines.length - 1) {
       await page.keyboard.down('Shift');
       await page.keyboard.press('Enter');
       await page.keyboard.up('Shift');
-      await humanPause(page, 180, 420);
+      await humanPause(page, fast ? 80 : 180, fast ? 180 : 420);
     }
   }
 }
@@ -282,18 +284,45 @@ export class FacebookAdapter {
     return { commentNotifications, approvalNotifications };
   }
 
-  async extractPostComments(page, postUrl) {
-    await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(isLocalFixture(page) ? 300 : 3000);
-    await assertAuthenticated(page);
-    await humanScroll(page);
+  async enableFastReplyMode(page) {
+    if (!page || typeof page.route !== 'function') return;
+    await page
+      .route('**/*', (route) => {
+        const req = route.request();
+        const type = req.resourceType();
+        if (
+          (type === 'image' || type === 'media' || type === 'font') &&
+          !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(req.url())
+        ) {
+          return route.abort();
+        }
+        return route.continue();
+      })
+      .catch(() => {});
+  }
 
-    const filterBtn = await firstVisible(page, FB_SELECTORS.commentFilterButton, 1500);
-    if (filterBtn) {
-      await filterBtn.click().catch(() => {});
-      const allOpt = await firstVisible(page, FB_SELECTORS.allCommentsOption, 1500);
-      if (allOpt) await allOpt.click().catch(() => {});
-      await page.waitForTimeout(isLocalFixture(page) ? 200 : 1500);
+  async extractPostComments(page, postUrl, { fast = false } = {}) {
+    await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
+    if (isLocalFixture(page)) {
+      await page.waitForTimeout(250);
+    } else {
+      await page
+        .waitForSelector(
+          '[role="article"][aria-label*="Bình luận"], [role="article"][aria-label*="Comment by"], a[href*="comment_id="]',
+          { timeout: fast ? 4000 : 5000 }
+        )
+        .catch(() => {});
+    }
+    await assertAuthenticated(page);
+    if (!fast) {
+      await humanScroll(page);
+      const filterBtn = await firstVisible(page, FB_SELECTORS.commentFilterButton, 1200);
+      if (filterBtn) {
+        await filterBtn.click().catch(() => {});
+        const allOpt = await firstVisible(page, FB_SELECTORS.allCommentsOption, 1200);
+        if (allOpt) await allOpt.click().catch(() => {});
+        await page.waitForTimeout(isLocalFixture(page) ? 200 : 1200);
+      }
     }
 
     return page.evaluate(() => {
@@ -368,10 +397,19 @@ export class FacebookAdapter {
     });
   }
 
-  async replyToComment(page, postUrl, targetComment, replyText) {
+  async replyToComment(page, postUrl, targetComment, replyText, { fast = false } = {}) {
     if (!page.url().includes(postUrl)) {
       await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(isLocalFixture(page) ? 300 : 2500);
+      if (isLocalFixture(page)) {
+        await page.waitForTimeout(250);
+      } else {
+        await page
+          .waitForSelector(
+            '[role="article"][aria-label*="Bình luận"], [role="article"][aria-label*="Comment by"], a[href*="comment_id="]',
+            { timeout: 4000 }
+          )
+          .catch(() => {});
+      }
     }
     await assertAuthenticated(page);
 
@@ -421,18 +459,18 @@ export class FacebookAdapter {
       }
 
       await box.waitFor({ state: 'visible', timeout: 3000 });
-      await humanPause(page, 700, 1600);
-      await humanType(page, box, replyText);
-      await humanPause(page, 500, 1200);
+      await humanPause(page, fast ? 250 : 700, fast ? 600 : 1600);
+      await humanType(page, box, replyText, { fast });
+      await humanPause(page, fast ? 200 : 500, fast ? 500 : 1200);
 
       const sendBtn = art.locator('button:has-text("Gửi"), button:has-text("Send"), [aria-label="Gửi"]').first();
-      if (await sendBtn.isVisible({ timeout: 800 }).catch(() => false)) {
+      if (await sendBtn.isVisible({ timeout: 600 }).catch(() => false)) {
         await sendBtn.click();
       } else {
         await box.press('Enter');
       }
-      await page.waitForTimeout(isLocalFixture(page) ? 400 : 1200);
-      await humanPause(page, 1800, 3500);
+      await page.waitForTimeout(isLocalFixture(page) ? 300 : fast ? 700 : 1200);
+      await humanPause(page, fast ? 400 : 1800, fast ? 900 : 3500);
       return true;
     }
     return false;

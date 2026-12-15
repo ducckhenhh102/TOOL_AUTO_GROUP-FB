@@ -487,7 +487,10 @@ export class WorkflowRunner {
         });
 
         await this.browserManager.withAccountPage(accountId, { headless: settings.headless }, async (page) => {
-          const comments = await this.adapter.extractPostComments(page, notif.href);
+          if (typeof this.adapter.enableFastReplyMode === 'function') {
+            await this.adapter.enableFastReplyMode(page);
+          }
+          const comments = await this.adapter.extractPostComments(page, notif.href, { fast: true });
           this.store.updatePost(post.id, { lastScannedAt: this.now() });
           let currentReplyCount = post.replyCount || 0;
 
@@ -501,7 +504,7 @@ export class WorkflowRunner {
             if (!picked) break;
             this.store.markTemplateUsed('reply', picked.id);
 
-            const ok = await this.adapter.replyToComment(page, notif.href, c, picked.renderedText);
+            const ok = await this.adapter.replyToComment(page, notif.href, c, picked.renderedText, { fast: true });
             if (ok) {
               currentReplyCount += 1;
               this.store.recordReply(decision.key, { postId: post.id, authorName: c.authorName });
