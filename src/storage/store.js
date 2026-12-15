@@ -22,7 +22,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   bumpIdleHours: 6,
   maxBumpsPerPost: 1,
   maxBumpsPerGroupPerDay: 1,
-  maxPostsPerDay: 30,
+  maxPostsPerDay: 45,
   maxRepliesPerDay: 50,
   maxBumpsPerDay: 15,
   headless: false,

@@ -91,7 +91,7 @@ function renderOverview() {
 
   document.getElementById('overview-accounts').innerHTML =
     state.accounts.length === 0
-      ? '<div class="card muted">Chưa có tài khoản nào. Hãy sang mục <b>Tài khoản</b> để thêm 2 nick Facebook của bạn.</div>'
+      ? '<div class="card muted">Chưa có tài khoản nào. Hãy sang mục <b>Tài khoản</b> để thêm nick Facebook của bạn.</div>'
       : state.accounts
           .map((a) => {
             const [label, cls] = STATUS_LABELS[a.status] || ['Không rõ', 'badge-muted'];
