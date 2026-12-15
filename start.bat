@@ -13,6 +13,8 @@ if not exist "%~dp0node_modules" (
     if errorlevel 1 exit /b 1
 )
 
+powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 3456 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+
 set "PATH=%~dp0runtime\node;%PATH%"
 
 echo ==================================================
