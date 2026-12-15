@@ -382,7 +382,10 @@ export class WorkflowRunner {
                   if (!picked) break;
                   this.store.markTemplateUsed('reply', picked.id);
 
-                  const ok = await this.adapter.replyToComment(page, scanUrl, c, picked.renderedText);
+                  const ok = await this.adapter.replyToComment(page, scanUrl, c, picked.renderedText, {
+                    fast: true,
+                    alreadyOnPage: true,
+                  });
                   if (ok) {
                     currentReplyCount += 1;
                     this.store.recordReply(decision.key, { postId: post.id, authorName: c.authorName });
@@ -504,7 +507,10 @@ export class WorkflowRunner {
             if (!picked) break;
             this.store.markTemplateUsed('reply', picked.id);
 
-            const ok = await this.adapter.replyToComment(page, notif.href, c, picked.renderedText, { fast: true });
+            const ok = await this.adapter.replyToComment(page, notif.href, c, picked.renderedText, {
+              fast: true,
+              alreadyOnPage: true,
+            });
             if (ok) {
               currentReplyCount += 1;
               this.store.recordReply(decision.key, { postId: post.id, authorName: c.authorName });

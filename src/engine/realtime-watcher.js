@@ -21,7 +21,7 @@ export class RealtimeWatcher {
     browserManager,
     workflows,
     homeUrl = 'https://www.facebook.com/',
-    pollIntervalMs = 1500,
+    pollIntervalMs = 500,
     now = Date.now,
   }) {
     this.store = store;

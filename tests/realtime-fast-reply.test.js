@@ -106,3 +106,84 @@ test('RealtimeWatcher intercepts GraphQL notification push AND reads in-page bel
     server.close();
   }
 });
+
+test('replyToComment with alreadyOnPage=true does NOT reload the page even if Facebook redirected the URL', async () => {
+  const { FacebookAdapter } = await import('../src/browser/facebook-adapter.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-noreload-'));
+  let gotoCount = 0;
+  let replied = '';
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/notif-entry') {
+      res.writeHead(302, { Location: '/groups/123/posts/456/?comment_id=789' });
+      res.end();
+      return;
+    }
+    if (url.pathname === '/groups/123/posts/456/') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end(`
+        <html><body>
+          <div role="article" aria-label="Bình luận dưới tên Khách Nhanh vào 1 phút trước">
+            <a href="https://www.facebook.com/khach1">Khách Nhanh</a>
+            <div dir="auto">Còn xe không?</div>
+            <a href="/groups/123/posts/456/?comment_id=789">1 phút</a>
+            <div role="button" onclick="
+              const b = document.getElementById('rbox');
+              b.style.display='block';
+              b.focus();
+            ">Trả lời</div>
+          </div>
+          <div id="rbox" role="textbox" contenteditable="true" style="display:none" onkeydown="
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              fetch('/api/replied', { method: 'POST', body: this.innerText });
+            }
+          "></div>
+        </body></html>
+      `);
+      return;
+    }
+    if (url.pathname === '/api/replied') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        replied = body;
+        res.end('ok');
+      });
+      return;
+    }
+    res.end('ok');
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const bm = new BrowserManager({ profilesDir: dir });
+  const adapter = new FacebookAdapter(bm);
+
+  try {
+    await bm.withAccountPage('a1', { headless: true }, async (page) => {
+      const origGoto = page.goto.bind(page);
+      page.goto = (...args) => {
+        gotoCount += 1;
+        return origGoto(...args);
+      };
+
+      const notifUrl = `${base}/notif-entry?post_id=456&comment_id=789&ref=notif`;
+      const comments = await adapter.extractPostComments(page, notifUrl, { fast: true });
+      assert.equal(comments.length, 1);
+      assert.equal(gotoCount, 1);
+
+      const ok = await adapter.replyToComment(page, notifUrl, comments[0], 'Liên hệ ngay nhé!', {
+        fast: true,
+        alreadyOnPage: true,
+      });
+      assert.equal(ok, true);
+      assert.equal(replied, 'Liên hệ ngay nhé!');
+      assert.equal(gotoCount, 1, 'replyToComment must NOT reload page after extractPostComments');
+    });
+  } finally {
+    await bm.closeAll();
+    server.close();
+  }
+});

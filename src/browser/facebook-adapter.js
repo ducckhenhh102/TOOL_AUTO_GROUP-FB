@@ -39,8 +39,8 @@ async function humanType(page, locator, text, { fast = false } = {}) {
     await locator.fill(text);
     return;
   }
-  const minD = fast ? 18 : 35;
-  const spread = fast ? 26 : 65;
+  const minD = fast ? 8 : 35;
+  const spread = fast ? 12 : 65;
   const lines = String(text || '').split('\n');
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -52,7 +52,7 @@ async function humanType(page, locator, text, { fast = false } = {}) {
       await page.keyboard.down('Shift');
       await page.keyboard.press('Enter');
       await page.keyboard.up('Shift');
-      await humanPause(page, fast ? 80 : 180, fast ? 180 : 420);
+      await humanPause(page, fast ? 50 : 180, fast ? 120 : 420);
     }
   }
 }
@@ -397,8 +397,8 @@ export class FacebookAdapter {
     });
   }
 
-  async replyToComment(page, postUrl, targetComment, replyText, { fast = false } = {}) {
-    if (!page.url().includes(postUrl)) {
+  async replyToComment(page, postUrl, targetComment, replyText, { fast = false, alreadyOnPage = false } = {}) {
+    if (!alreadyOnPage && !page.url().includes(postUrl)) {
       await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
       if (isLocalFixture(page)) {
         await page.waitForTimeout(250);
@@ -417,7 +417,7 @@ export class FacebookAdapter {
     const count = await articles.count();
     for (let i = 0; i < count; i++) {
       const art = articles.nth(i);
-      if (!(await art.isVisible({ timeout: 500 }).catch(() => false))) continue;
+      if (!(await art.isVisible({ timeout: 300 }).catch(() => false))) continue;
       const aria = (await art.getAttribute('aria-label').catch(() => '')) || '';
       if (/^(phản hồi của|phản hồi dưới tên|trả lời của|reply by)/i.test(aria)) continue;
       const hasInnerCommentAria = await art
@@ -438,19 +438,20 @@ export class FacebookAdapter {
 
       if (!matched) continue;
 
-      const replyBtn = await firstVisible(art, FB_SELECTORS.replyButton, 1500);
+      const replyBtn = await firstVisible(art, FB_SELECTORS.replyButton, 1000);
       if (!replyBtn) continue;
       await replyBtn.click();
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(fast ? 150 : 400);
 
-      let box = art.locator('[role="textbox"][contenteditable="true"]').first();
-      if (!(await box.isVisible({ timeout: 1000 }).catch(() => false))) {
-        box = page.locator('[role="textbox"][contenteditable="true"]:focus').first();
+      // Check focused textbox FIRST (Facebook focuses the newly opened reply box immediately)
+      let box = page.locator('[role="textbox"][contenteditable="true"]:focus').first();
+      if (!(await box.isVisible({ timeout: 250 }).catch(() => false))) {
+        box = art.locator('[role="textbox"][contenteditable="true"]').first();
       }
-      if (!(await box.isVisible({ timeout: 1000 }).catch(() => false))) {
+      if (!(await box.isVisible({ timeout: 250 }).catch(() => false))) {
         box = art.locator('..').locator('[role="textbox"][contenteditable="true"]').first();
       }
-      if (!(await box.isVisible({ timeout: 1000 }).catch(() => false))) {
+      if (!(await box.isVisible({ timeout: 300 }).catch(() => false))) {
         box = page
           .locator(
             '[role="textbox"][aria-label*="Trả lời"], [role="textbox"][aria-label*="Phản hồi"], [role="textbox"][aria-label*="Reply"]'
@@ -458,19 +459,19 @@ export class FacebookAdapter {
           .last();
       }
 
-      await box.waitFor({ state: 'visible', timeout: 3000 });
-      await humanPause(page, fast ? 250 : 700, fast ? 600 : 1600);
+      await box.waitFor({ state: 'visible', timeout: 2500 });
+      await humanPause(page, fast ? 100 : 500, fast ? 250 : 1200);
       await humanType(page, box, replyText, { fast });
-      await humanPause(page, fast ? 200 : 500, fast ? 500 : 1200);
+      await humanPause(page, fast ? 80 : 350, fast ? 200 : 900);
 
       const sendBtn = art.locator('button:has-text("Gửi"), button:has-text("Send"), [aria-label="Gửi"]').first();
-      if (await sendBtn.isVisible({ timeout: 600 }).catch(() => false)) {
+      if (await sendBtn.isVisible({ timeout: fast ? 100 : 500 }).catch(() => false)) {
         await sendBtn.click();
       } else {
         await box.press('Enter');
       }
-      await page.waitForTimeout(isLocalFixture(page) ? 300 : fast ? 700 : 1200);
-      await humanPause(page, fast ? 400 : 1800, fast ? 900 : 3500);
+      await page.waitForTimeout(isLocalFixture(page) ? 200 : fast ? 350 : 1000);
+      await humanPause(page, fast ? 150 : 1200, fast ? 350 : 2500);
       return true;
     }
     return false;
