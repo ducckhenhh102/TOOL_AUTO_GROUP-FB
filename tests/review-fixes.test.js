@@ -165,6 +165,7 @@ test('Bug 6: Scheduler.tick does not block 15m reply scan while daily post slot 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-sched-nonblock-'));
   const store = new Store(dir);
   await store.init();
+  store.updateSettings({ realtimeComments: false });
 
   let releasePost;
   const postGate = new Promise((r) => (releasePost = r));

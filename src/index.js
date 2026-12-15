@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { BrowserManager } from './browser/browser-manager.js';
 import { FacebookAdapter } from './browser/facebook-adapter.js';
 import { AccountQueueManager } from './engine/account-queue.js';
+import { RealtimeWatcher } from './engine/realtime-watcher.js';
 import { Scheduler } from './engine/scheduler.js';
 import { WorkflowRunner } from './engine/workflows.js';
 import { createHttpServer } from './server/http-server.js';
@@ -24,6 +25,7 @@ export async function startApp({
   const queue = new AccountQueueManager({ store, browserManager });
   const workflows = new WorkflowRunner({ store, browserManager, adapter, queue });
   const scheduler = new Scheduler({ store, workflows });
+  const realtimeWatcher = new RealtimeWatcher({ store, browserManager, workflows });
 
   const server = createHttpServer({
     store,
@@ -31,6 +33,7 @@ export async function startApp({
     adapter,
     queue,
     workflows,
+    realtimeWatcher,
     publicDir: path.join(__dirname, 'server', 'public'),
   });
 
@@ -39,18 +42,20 @@ export async function startApp({
 
   if (enableScheduler) {
     scheduler.start();
+    realtimeWatcher.start();
   }
 
   store.addLog({ level: 'info', message: `Hệ thống đã sẵn sàng tại http://127.0.0.1:${actualPort}` });
 
   const shutdown = async () => {
     scheduler.stop();
+    await realtimeWatcher.stop();
     await browserManager.closeAll();
     await store.flush();
     server.close();
   };
 
-  return { store, browserManager, adapter, queue, workflows, scheduler, server, port: actualPort, shutdown };
+  return { store, browserManager, adapter, queue, workflows, scheduler, realtimeWatcher, server, port: actualPort, shutdown };
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

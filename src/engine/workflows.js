@@ -419,6 +419,113 @@ export class WorkflowRunner {
     return summary;
   }
 
+  async handleRealtimeCommentNotification(accountId, notif) {
+    const settings = this.store.getSettings();
+    const nowMs = this.now();
+    const dateKey = getLocalDateKey(new Date(nowMs));
+    const acc = this.store.getAccount(accountId);
+    if (!acc || !acc.enabled || acc.status === 'PAUSED' || acc.status === 'NEEDS_ATTENTION') return { replied: 0 };
+
+    const replyTemplates = this.store.listTemplates('reply');
+    if (replyTemplates.filter((t) => t.enabled !== false).length === 0) return { replied: 0 };
+
+    let notifCid = '';
+    let notifPid = '';
+    try {
+      const u = new URL(String(notif?.href || ''));
+      notifCid = u.searchParams.get('comment_id') || '';
+      notifPid = u.searchParams.get('post_id') || '';
+    } catch {
+      // ignore
+    }
+    if (!notifPid) {
+      const m = String(notif?.href || '').match(/\/(?:posts|permalink)\/(\d+)/i);
+      if (m) notifPid = m[1];
+    }
+    if (notifCid && this.store.hasReplied(notifCid)) return { replied: 0 };
+
+    const allAccounts = this.store.listAccounts();
+    const summary = { replied: 0 };
+
+    await this.queue.enqueue(accountId, {
+      kind: 'reply',
+      priority: PRIORITY.REPLY,
+      label: 'Real-time trả lời bình luận mới',
+      run: async () => {
+        if (!hasQuota(this.store.getDailyStats(accountId, dateKey), 'reply', settings)) return;
+
+        const notifGroup = normalizeGroupUrl(notif.href);
+        const accPosts = this.store.listPosts().filter((p) => p.accountId === accountId && p.status === 'TRACKED');
+        const accGroups = this.store.listGroups().filter((g) => g.accountId === accountId);
+
+        let post = accPosts.find((p) => {
+          if (notifPid && String(p.postUrl || '').includes(notifPid)) return true;
+          return normalizeUrlBase(p.postUrl) === normalizeUrlBase(notif.href);
+        });
+
+        if (!post && notifGroup && notifPid) {
+          const grp = accGroups.find((g) => normalizeGroupUrl(g.url) === notifGroup);
+          if (!grp) return;
+          post = this.store.addPost({
+            accountId,
+            groupId: grp.id,
+            groupUrl: notifGroup,
+            groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
+            postUrl: `${notifGroup}/posts/${notifPid}/`,
+            contentSnippet: String(notif.text || '').slice(0, 100),
+            status: 'TRACKED',
+            createdAt: this.now(),
+          });
+        }
+        if (!post) return;
+
+        this.store.addLog({
+          level: 'info',
+          accountId,
+          flow: 'reply',
+          message: `Real-time: Phát hiện bình luận mới tại "${post.groupName || post.postUrl}", đang mở trả lời ngay...`,
+        });
+
+        await this.browserManager.withAccountPage(accountId, { headless: settings.headless }, async (page) => {
+          const comments = await this.adapter.extractPostComments(page, notif.href);
+          this.store.updatePost(post.id, { lastScannedAt: this.now() });
+          let currentReplyCount = post.replyCount || 0;
+
+          for (const c of comments) {
+            if (this._isInterrupted(accountId)) break;
+            if (!hasQuota(this.store.getDailyStats(accountId, dateKey), 'reply', settings)) break;
+            const decision = shouldReplyToComment(c, post.id, allAccounts, this.store.getRepliedKeySet());
+            if (!decision.reply) continue;
+
+            const picked = pickTemplate(this.store.listTemplates('reply'), this.store.getLastUsedTemplateId('reply'), this.rng);
+            if (!picked) break;
+            this.store.markTemplateUsed('reply', picked.id);
+
+            const ok = await this.adapter.replyToComment(page, notif.href, c, picked.renderedText);
+            if (ok) {
+              currentReplyCount += 1;
+              this.store.recordReply(decision.key, { postId: post.id, authorName: c.authorName });
+              this.store.incrementDailyStat(accountId, 'reply', dateKey);
+              this.store.updatePost(post.id, {
+                replyCount: currentReplyCount,
+                lastCustomerCommentAt: this.now(),
+              });
+              summary.replied += 1;
+              this.store.addLog({
+                level: 'info',
+                accountId,
+                flow: 'reply',
+                message: `Real-time: Đã trả lời ngay bình luận của "${c.authorName || 'khách'}" trên "${post.groupName || post.postUrl}".`,
+              });
+            }
+          }
+        });
+      },
+    });
+
+    return summary;
+  }
+
   async runAutoBump({ manual = false } = {}) {
     const settings = this.store.getSettings();
     const nowMs = this.now();

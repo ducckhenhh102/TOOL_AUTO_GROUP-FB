@@ -32,7 +32,7 @@ async function readBody(req) {
 /**
  * Creates the local REST + SSE + static dashboard HTTP server.
  */
-export function createHttpServer({ store, browserManager, adapter, queue, workflows, publicDir }) {
+export function createHttpServer({ store, browserManager, adapter, queue, workflows, realtimeWatcher, publicDir }) {
   const sseClients = new Set();
 
   const broadcast = (event, payload) => {
@@ -55,6 +55,7 @@ export function createHttpServer({ store, browserManager, adapter, queue, workfl
         ...a,
         busy: queue.isBusy(a.id),
         manualLogin: browserManager.isManualLoginActive(a.id),
+        realtimeListening: realtimeWatcher ? realtimeWatcher.isListening(a.id) : false,
         todayStats: store.getDailyStats(a.id, today),
       })),
     };

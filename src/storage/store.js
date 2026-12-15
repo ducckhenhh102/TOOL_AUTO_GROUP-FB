@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   postDelayMaxSec: 240,
   commentDelayMinSec: 15,
   commentDelayMaxSec: 45,
+  realtimeComments: true,
   notificationScanIntervalMinutes: 1,
   fallbackRecentIntervalMinutes: 60,
   fallbackOlderIntervalMinutes: 240,

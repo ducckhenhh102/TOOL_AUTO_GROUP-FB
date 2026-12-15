@@ -318,14 +318,25 @@
               </div>
             </div>
 
+            <div class="toggle-row" style="padding:10px 12px; background:var(--surface-subtle); border:1px solid var(--border); border-radius:10px;">
+              <div>
+                <strong>Quét bình luận Real-time (Khuyên bật)</strong>
+                <p class="muted">Giữ mở sẵn 1 cửa sổ Chrome trên Facebook — khách vừa bình luận là phản hồi sau ~5–10 giây, không tải lại trang liên tục.</p>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="set-realtime" />
+                <span class="slider"></span>
+              </label>
+            </div>
+
             <div class="grid-2">
               <div class="field">
-                <label>Chu kỳ quét thông báo bình luận</label>
+                <label>Chu kỳ quét dự phòng (khi tắt Real-time)</label>
                 <div class="input-unit">
                   <input type="number" id="set-scan-interval" min="1" max="60" />
                   <span>phút / lần</span>
                 </div>
-                <span class="help-text">Đặt từ 1–60 phút (1 phút giúp phản hồi khách nhanh nhất)</span>
+                <span class="help-text">Chỉ dùng khi tắt Real-time ở trên (đặt từ 1–60 phút)</span>
               </div>
               <div class="field">
                 <label>Phạm vi bài cũ được đẩy</label>

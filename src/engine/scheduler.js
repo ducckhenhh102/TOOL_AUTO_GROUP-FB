@@ -64,20 +64,24 @@ export class Scheduler {
       const nowMinutes = date.getHours() * 60 + date.getMinutes();
 
       // 1. Auto-Reply (Notification scan + tiered fallback sweep)
-      const scanMinutes = Math.max(1, Number(settings.notificationScanIntervalMinutes) || 1);
-      const scanMs = scanMinutes * 60_000;
-      if (!this._notifScanInFlight && nowMs - this._lastNotifScanAt >= scanMs) {
-        this._lastNotifScanAt = nowMs;
-        this._notifScanInFlight = true;
-        (async () => {
-          try {
-            await this.workflows.runNotificationAndReplyScan({ includeFallback: true });
-          } catch {
-            // logged by workflow/queue
-          } finally {
-            this._notifScanInFlight = false;
-          }
-        })();
+      // When realtimeComments is enabled, RealtimeWatcher handles live notifications instantly;
+      // Scheduler only runs periodic polling when realtimeComments is disabled.
+      if (!settings.realtimeComments) {
+        const scanMinutes = Math.max(1, Number(settings.notificationScanIntervalMinutes) || 1);
+        const scanMs = scanMinutes * 60_000;
+        if (!this._notifScanInFlight && nowMs - this._lastNotifScanAt >= scanMs) {
+          this._lastNotifScanAt = nowMs;
+          this._notifScanInFlight = true;
+          (async () => {
+            try {
+              await this.workflows.runNotificationAndReplyScan({ includeFallback: true });
+            } catch {
+              // logged by workflow/queue
+            } finally {
+              this._notifScanInFlight = false;
+            }
+          })();
+        }
       }
 
       // 2. Daily Multi-Slot Posting (non-blocking so 15m reply scans stay responsive)

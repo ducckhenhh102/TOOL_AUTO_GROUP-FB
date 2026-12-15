@@ -41,6 +41,7 @@ test('Scheduler triggers due 08:30 slot on mid-day restart at 10:00 without trig
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-sched-2-'));
   const store = new Store(dir);
   await store.init();
+  store.updateSettings({ realtimeComments: false });
   const slotsRun = [];
   let scans = 0;
   let bumps = 0;
@@ -73,7 +74,7 @@ test('Scheduler supports 1-minute comment scan interval and prevents overlapping
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-sched-1m-'));
   const store = new Store(dir);
   await store.init();
-  store.updateSettings({ notificationScanIntervalMinutes: 1 });
+  store.updateSettings({ realtimeComments: false, notificationScanIntervalMinutes: 1 });
 
   let scans = 0;
   let releaseFirst;

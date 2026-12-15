@@ -121,7 +121,7 @@ function renderOverview() {
 
   document.getElementById('overview-stats').innerHTML = `
     <div class="stat-card"><div class="stat-label">Bài đã đăng hôm nay</div><div class="stat-value">${totals.posts}</div><div class="stat-sub">Lịch: ${(state.settings.dailyPostSlots || []).join(', ') || 'Chưa đặt'}</div></div>
-    <div class="stat-card"><div class="stat-label">Khách đã trả lời hôm nay</div><div class="stat-value">${totals.replies}</div><div class="stat-sub">Quét mỗi ${state.settings.notificationScanIntervalMinutes || 15} phút</div></div>
+    <div class="stat-card"><div class="stat-label">Khách đã trả lời hôm nay</div><div class="stat-value">${totals.replies}</div><div class="stat-sub">${state.settings.realtimeComments ? 'Chế độ Real-time đang bật' : `Quét mỗi ${state.settings.notificationScanIntervalMinutes || 1} phút`}</div></div>
     <div class="stat-card"><div class="stat-label">Bài cũ đã đẩy hôm nay</div><div class="stat-value">${totals.bumps}</div><div class="stat-sub">Trong ${state.settings.bumpWindowHours || 24} giờ gần nhất</div></div>
     <div class="stat-card"><div class="stat-label">Bài đang theo dõi</div><div class="stat-value">${trackedCount}</div><div class="stat-sub">Trên ${state.groups.filter((g) => g.enabled).length} nhóm đang bật</div></div>
   `;
@@ -141,7 +141,7 @@ function renderOverview() {
               <div class="card-head">
                 <div>
                   <strong>${esc(a.name)}</strong>
-                  <div class="muted">${esc(a.fbProfileName || 'Chưa liên kết tên Facebook')}</div>
+                  <div class="muted">${esc(a.fbProfileName || 'Chưa liên kết tên Facebook')} ${a.realtimeListening ? '• <span style="color:var(--ok);font-weight:600;">Real-time đang lắng nghe</span>' : ''}</div>
                 </div>
                 <span class="badge ${cls}">${label}</span>
               </div>
@@ -327,7 +327,8 @@ function renderSettings() {
   document.getElementById('set-jitter').value = s.slotJitterMinutes ?? 10;
   document.getElementById('set-active-start').value = s.activeHoursStart || '07:00';
   document.getElementById('set-active-end').value = s.activeHoursEnd || '22:00';
-  document.getElementById('set-scan-interval').value = s.notificationScanIntervalMinutes ?? 15;
+  document.getElementById('set-realtime').checked = s.realtimeComments !== false;
+  document.getElementById('set-scan-interval').value = s.notificationScanIntervalMinutes ?? 1;
   document.getElementById('set-bump-window').value = s.bumpWindowHours ?? 24;
   document.getElementById('set-bump-idle').value = s.bumpIdleHours ?? 6;
   document.getElementById('set-max-bumps-post').value = s.maxBumpsPerPost ?? 1;
@@ -601,6 +602,7 @@ document.getElementById('form-settings').onsubmit = async (e) => {
     slotJitterMinutes: Number(document.getElementById('set-jitter').value),
     activeHoursStart: document.getElementById('set-active-start').value,
     activeHoursEnd: document.getElementById('set-active-end').value,
+    realtimeComments: document.getElementById('set-realtime').checked,
     notificationScanIntervalMinutes: Number(document.getElementById('set-scan-interval').value),
     bumpWindowHours: Number(document.getElementById('set-bump-window').value),
     bumpIdleHours: Number(document.getElementById('set-bump-idle').value),
