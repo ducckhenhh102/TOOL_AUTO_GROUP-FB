@@ -56,17 +56,24 @@ function startFastRealtimeFixture() {
   });
 }
 
-test('RealtimeWatcher intercepts GraphQL notification push AND reads in-page bell dropdown without cold-loading /notifications', async () => {
+test('RealtimeWatcher intercepts GraphQL push, checks bell on startup, and runs periodic in-page bell check without cold reloads', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-rt-fast-'));
   const { server, baseUrl } = await startFastRealtimeFixture();
   const store = new Store(dir);
   await store.init();
-  store.updateSettings({ realtimeComments: true, headless: true, activeHoursStart: '00:00', activeHoursEnd: '23:59' });
+  store.updateSettings({
+    realtimeComments: true,
+    notificationScanIntervalMinutes: 1,
+    headless: true,
+    activeHoursStart: '00:00',
+    activeHoursEnd: '23:59',
+  });
   store.upsertAccount({ id: 'a1', name: 'Nick 1', status: 'READY' });
 
   const bm = new BrowserManager({ profilesDir: dir });
   const fastHits = [];
   let coldFullScans = 0;
+  let fakeNow = new Date(2026, 11, 16, 10, 0, 0).getTime();
 
   const workflows = {
     handleRealtimeCommentNotification: async (accountId, notif) => {
@@ -83,10 +90,15 @@ test('RealtimeWatcher intercepts GraphQL notification push AND reads in-page bel
     workflows,
     homeUrl: `${baseUrl}/`,
     pollIntervalMs: 100,
+    now: () => fakeNow,
   });
 
   try {
+    // Startup check immediately catches unread comment already sitting in bell dropdown (999000222)
     await watcher.syncOnce();
+    assert.equal(fastHits.some((h) => h.href.includes('comment_id=999000222')), true);
+    assert.equal(coldFullScans, 0);
+
     const page = bm.persistentContexts.get('a1').watcherPage;
 
     // 1. Live GraphQL push -> captured immediately without opening /notifications
@@ -95,13 +107,7 @@ test('RealtimeWatcher intercepts GraphQL notification push AND reads in-page bel
     assert.equal(fastHits.some((h) => h.href.includes('comment_id=888000111')), true);
     assert.equal(coldFullScans, 0);
 
-    // 2. Bell count increases 0 -> 1 -> clicks in-page bell dropdown directly (no cold /notifications load!)
-    await page.evaluate(() => window.bumpBell(1));
-    await watcher.syncOnce();
-    assert.equal(fastHits.some((h) => h.href.includes('comment_id=999000222')), true);
-    assert.equal(coldFullScans, 0);
-
-    // 3. Document title `(1) Facebook` change also triggers bell read even if bell aria count did not change
+    // 2. Document title `(1) Facebook` change triggers bell read
     await page.evaluate(() => {
       document.title = '(1) Facebook';
       document.getElementById('bell-menu').innerHTML =
@@ -109,6 +115,16 @@ test('RealtimeWatcher intercepts GraphQL notification push AND reads in-page bel
     });
     await watcher.syncOnce();
     assert.equal(fastHits.some((h) => h.href.includes('comment_id=777000333')), true);
+    assert.equal(coldFullScans, 0);
+
+    // 3. Periodic 1-minute warm bell check catches notification even with NO bell-count or title change
+    await page.evaluate(() => {
+      document.getElementById('bell-menu').innerHTML =
+        '<a href="/groups/2117016389002565/?post_id=2117033389000865&comment_id=666000444&notif_t=group_comment&ref=notif">Khách D đã bình luận</a>';
+    });
+    fakeNow += 61_000;
+    await watcher.syncOnce();
+    assert.equal(fastHits.some((h) => h.href.includes('comment_id=666000444')), true);
     assert.equal(coldFullScans, 0);
   } finally {
     await watcher.stop();

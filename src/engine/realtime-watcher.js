@@ -35,6 +35,7 @@ export class RealtimeWatcher {
     this._seenToastKeys = new Set();
     this._lastBellCount = new Map();
     this._lastTitleCount = new Map();
+    this._lastPeriodicBellAt = new Map();
     this._inFlightBellScan = new Set();
     this._wsTriggerTimers = new Map();
     this._initializedAccounts = new Set();
@@ -190,6 +191,7 @@ export class RealtimeWatcher {
     this._initializedAccounts.clear();
     this._lastBellCount.clear();
     this._lastTitleCount.clear();
+    this._lastPeriodicBellAt.clear();
   }
 
   isListening(accountId) {
@@ -269,6 +271,9 @@ export class RealtimeWatcher {
           flow: 'reply',
           message: `Real-time: Đang mở sẵn tab Facebook lắng nghe bình luận mới cho "${acc?.name || accountId}".`,
         });
+        // Check existing unread notifications once on startup via warm in-page bell dropdown
+        this._lastPeriodicBellAt.set(accountId, this.now());
+        await this._readInPageBellDropdown(accountId, entry.watcherPage);
       }
     } catch (err) {
       if (err instanceof ProfileLockedError) return;
@@ -369,7 +374,17 @@ export class RealtimeWatcher {
       const reason = bellIncreased
         ? `chuông thông báo tăng (${prevBell} → ${signals.bellCount})`
         : `tiêu đề Facebook báo thông báo mới (${prevTitle} → ${signals.titleCount})`;
+      this._lastPeriodicBellAt.set(accountId, this.now());
       await this._triggerBellCheck(accountId, page, reason);
+      return;
+    }
+
+    // Periodic warm in-page bell check (guarantees no missed notifications even if window is minimized or 20+ unread)
+    const periodicMs = Math.max(1, Number(settings.notificationScanIntervalMinutes) || 1) * 60_000;
+    const lastPeriodic = this._lastPeriodicBellAt.get(accountId) || 0;
+    if (!handledToast && !this._inFlightBellScan.has(accountId) && this.now() - lastPeriodic >= periodicMs) {
+      this._lastPeriodicBellAt.set(accountId, this.now());
+      await this._readInPageBellDropdown(accountId, page);
     }
   }
 }
