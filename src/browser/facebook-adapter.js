@@ -16,6 +16,45 @@ async function firstVisible(root, selectors, timeout = 2500) {
   return null;
 }
 
+function isLocalFixture(page) {
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(page.url());
+}
+
+async function humanPause(page, minMs, maxMs) {
+  if (isLocalFixture(page)) return;
+  const ms = Math.round(minMs + Math.random() * (maxMs - minMs));
+  await page.waitForTimeout(ms);
+}
+
+async function humanScroll(page) {
+  if (isLocalFixture(page)) return;
+  const delta = Math.round(120 + Math.random() * 260);
+  await page.mouse.wheel(0, delta).catch(() => {});
+  await humanPause(page, 600, 1400);
+}
+
+async function humanType(page, locator, text) {
+  await locator.click();
+  if (isLocalFixture(page)) {
+    await locator.fill(text);
+    return;
+  }
+  const lines = String(text || '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    for (const ch of line) {
+      const delay = Math.round(35 + Math.random() * 65);
+      await page.keyboard.type(ch, { delay });
+    }
+    if (i < lines.length - 1) {
+      await page.keyboard.down('Shift');
+      await page.keyboard.press('Enter');
+      await page.keyboard.up('Shift');
+      await humanPause(page, 180, 420);
+    }
+  }
+}
+
 /**
  * Verifies the Facebook page is not gated by login, checkpoint, or CAPTCHA.
  * @param {import('playwright-core').Page} page
@@ -116,6 +155,8 @@ export class FacebookAdapter {
       await page.goto(groupUrl, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(500);
       await assertAuthenticated(page);
+      await humanPause(page, 1500, 3200);
+      await humanScroll(page);
 
       const discussionTab = await firstVisible(page, FB_SELECTORS.startDiscussionTab, 1200);
       if (discussionTab) {
@@ -142,9 +183,8 @@ export class FacebookAdapter {
       if (!textbox) {
         throw new Error('Không mở được ô nhập nội dung bài viết');
       }
-      await textbox.click();
-      await textbox.fill(text);
-      await page.waitForTimeout(300);
+      await humanType(page, textbox, text);
+      await humanPause(page, 800, 1800);
 
       const submitBtn = await firstVisible(page, FB_SELECTORS.postSubmitButton, 3000);
       if (!submitBtn) {
@@ -153,6 +193,7 @@ export class FacebookAdapter {
       page.on('response', onResponse);
       await submitBtn.click();
       await page.waitForTimeout(1200);
+      await humanPause(page, 2500, 4500);
 
       const bodyText = await page.locator('body').innerText().catch(() => '');
       if (FB_SELECTORS.pendingApprovalRe.test(bodyText)) {
@@ -289,7 +330,9 @@ export class FacebookAdapter {
 
       const box = art.locator('[role="textbox"][contenteditable="true"]').first();
       await box.waitFor({ state: 'visible', timeout: 3000 });
-      await box.fill(replyText);
+      await humanPause(page, 700, 1600);
+      await humanType(page, box, replyText);
+      await humanPause(page, 500, 1200);
 
       const sendBtn = art.locator('button:has-text("Gửi"), button:has-text("Send"), [aria-label="Gửi"]').first();
       if (await sendBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
@@ -298,6 +341,7 @@ export class FacebookAdapter {
         await box.press('Enter');
       }
       await page.waitForTimeout(600);
+      await humanPause(page, 1800, 3500);
       return true;
     }
     return false;
@@ -311,8 +355,10 @@ export class FacebookAdapter {
     const box = await firstVisible(page, FB_SELECTORS.mainCommentBox, 3000);
     if (!box) return false;
 
-    await box.click();
-    await box.fill(bumpText);
+    await humanPause(page, 1200, 2600);
+    await humanScroll(page);
+    await humanType(page, box, bumpText);
+    await humanPause(page, 600, 1300);
 
     const sendBtn = page
       .locator('[data-testid="comment-box-main"] button:has-text("Gửi"), [data-testid="comment-box-main"] button:has-text("Send")')
@@ -323,6 +369,7 @@ export class FacebookAdapter {
       await box.press('Enter');
     }
     await page.waitForTimeout(600);
+    await humanPause(page, 1800, 3500);
     return true;
   }
 }

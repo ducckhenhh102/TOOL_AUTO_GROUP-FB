@@ -174,6 +174,9 @@ test('FacebookAdapter handles checkpoint, Buy & Sell switch, pending approval, n
 
   try {
     await bm.withAccountPage('acc1', { headless: true }, async (page) => {
+      const isWebdriver = await page.evaluate(() => navigator.webdriver);
+      assert.equal(isWebdriver, false);
+
       await page.goto(`${baseUrl}/checkpoint/123`);
       await assert.rejects(() => assertAuthenticated(page), (err) => err instanceof CheckpointError);
 

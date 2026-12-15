@@ -49,8 +49,14 @@ export class BrowserManager {
       channel: this.chromeExecutablePath ? undefined : 'chrome',
       executablePath: this.chromeExecutablePath || undefined,
       headless,
-      viewport: { width: 1280, height: 860 },
-      args: ['--disable-notifications', '--no-first-run', '--no-default-browser-check'],
+      viewport: { width: 1366, height: 768 },
+      ignoreDefaultArgs: ['--enable-automation'],
+      args: [
+        '--disable-blink-features=AutomationControlled',
+        '--disable-notifications',
+        '--no-first-run',
+        '--no-default-browser-check',
+      ],
     };
     return this._launch(profileDir, opts);
   }
