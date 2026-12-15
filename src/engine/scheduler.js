@@ -1,0 +1,92 @@
+import { getLocalDateKey, isWithinActiveHours } from '../core/normalize.js';
+
+function parseHHMMToMinutes(hhmm) {
+  const [h, m] = String(hhmm || '00:00').split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
+/**
+ * Periodically checks active hours, multi-slot daily posting, comment scanning, and auto-bumping.
+ */
+export class Scheduler {
+  constructor({ store, workflows, now = Date.now, rng = Math.random, tickIntervalMs = 60_000 }) {
+    this.store = store;
+    this.workflows = workflows;
+    this.now = now;
+    this.rng = rng;
+    this.tickIntervalMs = tickIntervalMs;
+    this._timer = null;
+    this._ticking = false;
+    this._lastNotifScanAt = 0;
+    this._lastBumpAt = 0;
+    this._triggeredSlots = new Set();
+    this._slotJitters = new Map();
+  }
+
+  start() {
+    if (this._timer) return;
+    this._timer = setInterval(() => {
+      this.tick().catch(() => {});
+    }, this.tickIntervalMs);
+  }
+
+  stop() {
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+  }
+
+  _getSlotTargetMinutes(dateKey, slot, jitterMax) {
+    const key = `${dateKey}:${slot}`;
+    if (!this._slotJitters.has(key)) {
+      const offset = Math.round((this.rng() * 2 - 1) * (jitterMax || 0));
+      this._slotJitters.set(key, offset);
+    }
+    return parseHHMMToMinutes(slot) + this._slotJitters.get(key);
+  }
+
+  async tick() {
+    if (this._ticking) return;
+    this._ticking = true;
+    try {
+      const settings = this.store.getSettings();
+      if (settings.masterPaused) return;
+
+      const nowMs = this.now();
+      const date = new Date(nowMs);
+      if (!isWithinActiveHours(date, settings.activeHoursStart, settings.activeHoursEnd)) {
+        return;
+      }
+
+      const dateKey = getLocalDateKey(date);
+      const nowMinutes = date.getHours() * 60 + date.getMinutes();
+
+      // 1. Auto-Reply (Notification scan + tiered fallback sweep)
+      const scanMs = (settings.notificationScanIntervalMinutes || 15) * 60_000;
+      if (nowMs - this._lastNotifScanAt >= scanMs) {
+        this._lastNotifScanAt = nowMs;
+        await this.workflows.runNotificationAndReplyScan({ includeFallback: true });
+      }
+
+      // 2. Daily Multi-Slot Posting
+      for (const slot of settings.dailyPostSlots || []) {
+        const triggerKey = `${dateKey}:${slot}`;
+        if (this._triggeredSlots.has(triggerKey)) continue;
+        const targetMinutes = this._getSlotTargetMinutes(dateKey, slot, settings.slotJitterMinutes ?? 10);
+        if (nowMinutes >= targetMinutes) {
+          this._triggeredSlots.add(triggerKey);
+          await this.workflows.runDailyPostSlot(slot);
+        }
+      }
+
+      // 3. Auto-Bump (every 60m)
+      if (nowMs - this._lastBumpAt >= 60 * 60_000) {
+        this._lastBumpAt = nowMs;
+        await this.workflows.runAutoBump();
+      }
+    } finally {
+      this._ticking = false;
+    }
+  }
+}

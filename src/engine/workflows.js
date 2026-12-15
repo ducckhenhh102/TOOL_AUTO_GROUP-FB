@@ -1,0 +1,349 @@
+import { getLocalDateKey, isWithinActiveHours, normalizeGroupUrl } from '../core/normalize.js';
+import {
+  hasQuota,
+  selectBumpCandidateForGroup,
+  selectDueGroupsForSlot,
+  selectFallbackSweepPosts,
+  shouldReplyToComment,
+} from '../core/rules.js';
+import { pickTemplate } from '../core/spintax.js';
+import { PRIORITY } from './account-queue.js';
+
+function randomBetweenMs(minSec, maxSec, rng) {
+  const min = Math.max(0, minSec) * 1000;
+  const max = Math.max(min, maxSec * 1000);
+  return Math.round(min + rng() * (max - min));
+}
+
+function normalizeUrlBase(url) {
+  return String(url || '').split('?')[0].replace(/\/+$/, '').toLowerCase();
+}
+
+/**
+ * Coordinates the 3 core Facebook automation workflows across accounts.
+ */
+export class WorkflowRunner {
+  constructor({ store, browserManager, adapter, queue, sleep, rng = Math.random, now = Date.now }) {
+    this.store = store;
+    this.browserManager = browserManager;
+    this.adapter = adapter;
+    this.queue = queue;
+    this.sleep = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.rng = rng;
+    this.now = now;
+  }
+
+  _activeAccounts() {
+    return this.store
+      .listAccounts()
+      .filter((a) => a.enabled && a.status !== 'PAUSED' && a.status !== 'NEEDS_ATTENTION' && a.status !== 'NOT_LOGGED_IN');
+  }
+
+  async runDailyPostSlot(slot, { manual = false } = {}) {
+    const settings = this.store.getSettings();
+    const nowMs = this.now();
+    const dateKey = getLocalDateKey(new Date(nowMs));
+    const accounts = this._activeAccounts();
+    const groups = this.store.listGroups();
+    const postTemplates = this.store.listTemplates('post');
+    const summary = { posted: 0, pending: 0, skipped: 0 };
+
+    if (postTemplates.filter((t) => t.enabled !== false).length === 0) {
+      this.store.addLog({ level: 'warn', flow: 'post', message: 'Chưa có mẫu bài đăng chữ nào được bật.' });
+      return summary;
+    }
+
+    await Promise.all(
+      accounts.map((acc) =>
+        this.queue.enqueue(acc.id, {
+          kind: 'post',
+          priority: PRIORITY.POST,
+          label: `Đăng bài lượt ${slot}`,
+          run: async () => {
+            const completedKeys = manual ? new Set() : this.store.getCompletedSlotKeys();
+            const dueGroups = selectDueGroupsForSlot(groups, acc.id, dateKey, slot, completedKeys, this.rng);
+            if (dueGroups.length === 0) return;
+
+            await this.browserManager.withAccountPage(acc.id, { headless: settings.headless }, async (page) => {
+              for (let i = 0; i < dueGroups.length; i++) {
+                const grp = dueGroups[i];
+                const stats = this.store.getDailyStats(acc.id, dateKey);
+                if (!hasQuota(stats, 'post', settings)) {
+                  this.store.addLog({
+                    level: 'warn',
+                    accountId: acc.id,
+                    flow: 'post',
+                    message: `Nick "${acc.name}" đã đạt giới hạn ${settings.maxPostsPerDay} bài/ngày.`,
+                  });
+                  break;
+                }
+
+                const picked = pickTemplate(this.store.listTemplates('post'), this.store.getLastUsedTemplateId('post'), this.rng);
+                if (!picked) break;
+                this.store.markTemplateUsed('post', picked.id);
+
+                const result = await this.adapter.postDiscussionToGroup(page, grp.url, picked.renderedText);
+                if (!manual) {
+                  this.store.markSlotDone(grp.id, dateKey, slot);
+                }
+
+                if (result.status === 'SKIPPED_NO_DISCUSSION') {
+                  summary.skipped += 1;
+                  this.store.addLog({
+                    level: 'warn',
+                    accountId: acc.id,
+                    flow: 'post',
+                    message: `Bỏ qua nhóm "${grp.name}": ${result.reason}`,
+                  });
+                } else if (result.status === 'PENDING_APPROVAL') {
+                  summary.pending += 1;
+                  this.store.incrementDailyStat(acc.id, 'post', dateKey);
+                  this.store.updateGroup(grp.id, { lastPostedAt: this.now() });
+                  this.store.addPost({
+                    accountId: acc.id,
+                    groupId: grp.id,
+                    groupUrl: grp.url,
+                    groupName: grp.name,
+                    postUrl: '',
+                    contentSnippet: picked.renderedText,
+                    status: 'PENDING_APPROVAL',
+                    createdAt: this.now(),
+                  });
+                  this.store.addLog({
+                    level: 'info',
+                    accountId: acc.id,
+                    flow: 'post',
+                    message: `Đã gửi bài vào "${grp.name}" (đang chờ quản trị viên duyệt).`,
+                  });
+                } else {
+                  summary.posted += 1;
+                  this.store.incrementDailyStat(acc.id, 'post', dateKey);
+                  this.store.updateGroup(grp.id, { lastPostedAt: this.now() });
+                  this.store.addPost({
+                    accountId: acc.id,
+                    groupId: grp.id,
+                    groupUrl: grp.url,
+                    groupName: grp.name,
+                    postUrl: result.postUrl || grp.url,
+                    contentSnippet: picked.renderedText,
+                    status: 'TRACKED',
+                    createdAt: this.now(),
+                  });
+                  this.store.addLog({
+                    level: 'info',
+                    accountId: acc.id,
+                    flow: 'post',
+                    message: `Đã đăng bài thành công vào "${grp.name}".`,
+                  });
+                }
+
+                if (i < dueGroups.length - 1) {
+                  await this.sleep(randomBetweenMs(settings.postDelayMinSec, settings.postDelayMaxSec, this.rng));
+                }
+              }
+            });
+          },
+        })
+      )
+    );
+
+    return summary;
+  }
+
+  async runNotificationAndReplyScan({ includeFallback = true } = {}) {
+    const settings = this.store.getSettings();
+    const nowMs = this.now();
+    const dateKey = getLocalDateKey(new Date(nowMs));
+    const allAccounts = this.store.listAccounts();
+    const activeAccounts = this._activeAccounts();
+    const replyTemplates = this.store.listTemplates('reply');
+    const summary = { replied: 0, promoted: 0 };
+
+    if (replyTemplates.filter((t) => t.enabled !== false).length === 0) {
+      this.store.addLog({ level: 'warn', flow: 'reply', message: 'Chưa có mẫu trả lời bình luận khách nào được bật.' });
+      return summary;
+    }
+
+    // Expire stale pending posts (> pendingExpireDays)
+    const expireMs = (settings.pendingExpireDays ?? 7) * 24 * 3600_000;
+    for (const p of this.store.listPosts()) {
+      if (p.status === 'PENDING_APPROVAL' && nowMs - (p.createdAt || 0) > expireMs) {
+        this.store.updatePost(p.id, { status: 'STOPPED' });
+      }
+    }
+
+    await Promise.all(
+      activeAccounts.map((acc) =>
+        this.queue.enqueue(acc.id, {
+          kind: 'reply',
+          priority: PRIORITY.REPLY,
+          label: 'Quét thông báo & trả lời bình luận',
+          run: async () => {
+            await this.browserManager.withAccountPage(acc.id, { headless: settings.headless }, async (page) => {
+              const { commentNotifications, approvalNotifications } = await this.adapter.scanNotifications(page);
+
+              for (const approval of approvalNotifications) {
+                const matched = this.store.findPendingPostMatch(acc.id, approval.text);
+                if (matched) {
+                  this.store.updatePost(matched.id, {
+                    status: 'TRACKED',
+                    postUrl: approval.href,
+                  });
+                  summary.promoted += 1;
+                  this.store.addLog({
+                    level: 'info',
+                    accountId: acc.id,
+                    flow: 'reply',
+                    message: `Bài chờ duyệt tại "${matched.groupName || 'nhóm'}" đã được duyệt, bắt đầu theo dõi bình luận.`,
+                  });
+                }
+              }
+
+              const accPosts = this.store.listPosts().filter((p) => p.accountId === acc.id && p.status === 'TRACKED' && p.postUrl);
+              const targetPostsMap = new Map();
+
+              for (const notif of commentNotifications) {
+                const notifBase = normalizeUrlBase(notif.href);
+                const notifGroup = normalizeGroupUrl(notif.href);
+                const matchedPost = accPosts.find(
+                  (p) => normalizeUrlBase(p.postUrl) === notifBase || (notifGroup && normalizeGroupUrl(p.groupUrl) === notifGroup && notifBase.includes('/posts/'))
+                );
+                if (matchedPost) {
+                  targetPostsMap.set(matchedPost.id, matchedPost);
+                }
+              }
+
+              if (includeFallback) {
+                for (const p of selectFallbackSweepPosts(accPosts, nowMs, settings)) {
+                  targetPostsMap.set(p.id, p);
+                }
+              }
+
+              for (const post of targetPostsMap.values()) {
+                if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'reply', settings)) {
+                  this.store.addLog({
+                    level: 'warn',
+                    accountId: acc.id,
+                    flow: 'reply',
+                    message: `Nick "${acc.name}" đã đạt giới hạn ${settings.maxRepliesPerDay} lượt trả lời/ngày.`,
+                  });
+                  break;
+                }
+
+                const comments = await this.adapter.extractPostComments(page, post.postUrl);
+                this.store.updatePost(post.id, { lastScannedAt: this.now() });
+
+                for (const c of comments) {
+                  if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'reply', settings)) break;
+                  const decision = shouldReplyToComment(c, post.id, allAccounts, this.store.getRepliedKeySet());
+                  if (!decision.reply) continue;
+
+                  const picked = pickTemplate(this.store.listTemplates('reply'), this.store.getLastUsedTemplateId('reply'), this.rng);
+                  if (!picked) break;
+                  this.store.markTemplateUsed('reply', picked.id);
+
+                  const ok = await this.adapter.replyToComment(page, post.postUrl, c, picked.renderedText);
+                  if (ok) {
+                    this.store.recordReply(decision.key, { postId: post.id, authorName: c.authorName });
+                    this.store.incrementDailyStat(acc.id, 'reply', dateKey);
+                    this.store.updatePost(post.id, {
+                      replyCount: (post.replyCount || 0) + 1,
+                      lastCustomerCommentAt: this.now(),
+                    });
+                    summary.replied += 1;
+                    this.store.addLog({
+                      level: 'info',
+                      accountId: acc.id,
+                      flow: 'reply',
+                      message: `Đã trả lời bình luận của "${c.authorName || 'khách'}" trên "${post.groupName || post.postUrl}".`,
+                    });
+                    await this.sleep(randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng));
+                  }
+                }
+              }
+            });
+          },
+        })
+      )
+    );
+
+    return summary;
+  }
+
+  async runAutoBump() {
+    const settings = this.store.getSettings();
+    const nowMs = this.now();
+    const dateKey = getLocalDateKey(new Date(nowMs));
+    const activeAccounts = this._activeAccounts();
+    const bumpTemplates = this.store.listTemplates('bump');
+    const summary = { bumped: 0 };
+
+    if (bumpTemplates.filter((t) => t.enabled !== false).length === 0) {
+      this.store.addLog({ level: 'warn', flow: 'bump', message: 'Chưa có mẫu bình luận đẩy bài nào được bật.' });
+      return summary;
+    }
+
+    await Promise.all(
+      activeAccounts.map((acc) =>
+        this.queue.enqueue(acc.id, {
+          kind: 'bump',
+          priority: PRIORITY.BUMP,
+          label: 'Bình luận đẩy bài cũ',
+          run: async () => {
+            const accGroups = this.store.listGroups().filter((g) => g.accountId === acc.id && g.enabled !== false);
+            const allPosts = this.store.listPosts().filter((p) => p.accountId === acc.id && p.postUrl);
+            const bumpedKeys = this.store.getBumpedGroupDateKeys();
+
+            const candidates = [];
+            for (const grp of accGroups) {
+              const cand = selectBumpCandidateForGroup(allPosts, grp.id, dateKey, bumpedKeys, nowMs, settings);
+              if (cand) candidates.push({ grp, post: cand });
+            }
+            if (candidates.length === 0) return;
+
+            await this.browserManager.withAccountPage(acc.id, { headless: settings.headless }, async (page) => {
+              for (let i = 0; i < candidates.length; i++) {
+                const { grp, post } = candidates[i];
+                if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'bump', settings)) {
+                  this.store.addLog({
+                    level: 'warn',
+                    accountId: acc.id,
+                    flow: 'bump',
+                    message: `Nick "${acc.name}" đã đạt giới hạn ${settings.maxBumpsPerDay} lượt đẩy bài/ngày.`,
+                  });
+                  break;
+                }
+
+                const picked = pickTemplate(this.store.listTemplates('bump'), this.store.getLastUsedTemplateId('bump'), this.rng);
+                if (!picked) break;
+                this.store.markTemplateUsed('bump', picked.id);
+
+                const ok = await this.adapter.bumpPost(page, post.postUrl, picked.renderedText);
+                if (ok) {
+                  this.store.markGroupBumped(grp.id, dateKey);
+                  this.store.incrementDailyStat(acc.id, 'bump', dateKey);
+                  this.store.updatePost(post.id, {
+                    bumpCount: (post.bumpCount || 0) + 1,
+                    lastBumpedAt: this.now(),
+                  });
+                  summary.bumped += 1;
+                  this.store.addLog({
+                    level: 'info',
+                    accountId: acc.id,
+                    flow: 'bump',
+                    message: `Đã bình luận đẩy bài cũ tại nhóm "${grp.name}".`,
+                  });
+                  if (i < candidates.length - 1) {
+                    await this.sleep(randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng));
+                  }
+                }
+              }
+            });
+          },
+        })
+      )
+    );
+
+    return summary;
+  }
+}
