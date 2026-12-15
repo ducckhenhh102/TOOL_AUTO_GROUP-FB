@@ -33,26 +33,24 @@ async function humanScroll(page) {
   await humanPause(page, 600, 1400);
 }
 
-async function humanType(page, locator, text, { fast = false } = {}) {
+async function humanType(page, locator, text) {
   await locator.click();
   if (isLocalFixture(page)) {
     await locator.fill(text);
     return;
   }
-  const minD = fast ? 8 : 35;
-  const spread = fast ? 12 : 65;
   const lines = String(text || '').split('\n');
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     for (const ch of line) {
-      const delay = Math.round(minD + Math.random() * spread);
+      const delay = Math.round(35 + Math.random() * 55);
       await page.keyboard.type(ch, { delay });
     }
     if (i < lines.length - 1) {
       await page.keyboard.down('Shift');
       await page.keyboard.press('Enter');
       await page.keyboard.up('Shift');
-      await humanPause(page, fast ? 50 : 180, fast ? 120 : 420);
+      await humanPause(page, 160, 380);
     }
   }
 }
@@ -460,18 +458,18 @@ export class FacebookAdapter {
       }
 
       await box.waitFor({ state: 'visible', timeout: 2500 });
-      await humanPause(page, fast ? 100 : 500, fast ? 250 : 1200);
-      await humanType(page, box, replyText, { fast });
-      await humanPause(page, fast ? 80 : 350, fast ? 200 : 900);
+      await humanPause(page, 800, 1800);
+      await humanType(page, box, replyText);
+      await humanPause(page, 450, 1000);
 
       const sendBtn = art.locator('button:has-text("Gửi"), button:has-text("Send"), [aria-label="Gửi"]').first();
-      if (await sendBtn.isVisible({ timeout: fast ? 100 : 500 }).catch(() => false)) {
+      if (await sendBtn.isVisible({ timeout: 200 }).catch(() => false)) {
         await sendBtn.click();
       } else {
         await box.press('Enter');
       }
-      await page.waitForTimeout(isLocalFixture(page) ? 200 : fast ? 350 : 1000);
-      await humanPause(page, fast ? 150 : 1200, fast ? 350 : 2500);
+      await page.waitForTimeout(isLocalFixture(page) ? 200 : 800);
+      await humanPause(page, 1200, 2400);
       return true;
     }
     return false;

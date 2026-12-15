@@ -100,6 +100,16 @@ test('RealtimeWatcher intercepts GraphQL notification push AND reads in-page bel
     await watcher.syncOnce();
     assert.equal(fastHits.some((h) => h.href.includes('comment_id=999000222')), true);
     assert.equal(coldFullScans, 0);
+
+    // 3. Document title `(1) Facebook` change also triggers bell read even if bell aria count did not change
+    await page.evaluate(() => {
+      document.title = '(1) Facebook';
+      document.getElementById('bell-menu').innerHTML =
+        '<a href="/groups/2117016389002565/?post_id=2117033389000865&comment_id=777000333&notif_t=group_comment&ref=notif">Khách C đã bình luận</a>';
+    });
+    await watcher.syncOnce();
+    assert.equal(fastHits.some((h) => h.href.includes('comment_id=777000333')), true);
+    assert.equal(coldFullScans, 0);
   } finally {
     await watcher.stop();
     await bm.closeAll();

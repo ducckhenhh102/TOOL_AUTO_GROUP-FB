@@ -34,7 +34,9 @@ export class RealtimeWatcher {
     this._syncing = false;
     this._seenToastKeys = new Set();
     this._lastBellCount = new Map();
+    this._lastTitleCount = new Map();
     this._inFlightBellScan = new Set();
+    this._wsTriggerTimers = new Map();
     this._initializedAccounts = new Set();
     this._attachedPages = new WeakSet();
   }
@@ -57,6 +59,8 @@ export class RealtimeWatcher {
   _attachNetworkListener(accountId, page) {
     if (!page || typeof page.on !== 'function' || this._attachedPages.has(page)) return;
     this._attachedPages.add(page);
+
+    // Signal A: GraphQL response interception (extracts exact notification URL in 0ms)
     page.on('response', async (res) => {
       try {
         if (!res.url().includes('/api/graphql') || res.status() !== 200) return;
@@ -67,13 +71,68 @@ export class RealtimeWatcher {
         if (!matches) return;
         for (const href of matches) {
           if (href.includes('notif_t=group_comment') || (href.includes('post_id=') && href.includes('comment_id='))) {
-            this._dispatchRealtimeNotif(accountId, { href, text: 'Thông báo bình luận mới (Real-time)' });
+            const dispatched = this._dispatchRealtimeNotif(accountId, { href, text: 'Thông báo bình luận mới (Real-time)' });
+            if (dispatched && this._wsTriggerTimers.has(accountId)) {
+              clearTimeout(this._wsTriggerTimers.get(accountId));
+              this._wsTriggerTimers.delete(accountId);
+            }
           }
         }
       } catch {
         // ignore non-text / closed responses
       }
     });
+
+    // Signal B: WebSocket push frame interception (< 0.5s detection on Facebook MQTT push)
+    page.on('websocket', (ws) => {
+      ws.on('framereceived', (frame) => {
+        try {
+          const payload = typeof frame.payload === 'string' ? frame.payload : Buffer.from(frame.payload).toString('utf8');
+          if (!/group_comment|notif_update|notifications_seen|new_notif|comment_id/i.test(payload)) return;
+
+          const directMatch = payload
+            .replace(/\\\//g, '/')
+            .replace(/\\u0026/g, '&')
+            .match(/https:\/\/(?:www\.|m\.)?facebook\.com\/groups\/[^"\\'\s]+(?:notif_t=group_comment|comment_id=\d+)[^"\\'\s]*/);
+          if (directMatch) {
+            this._dispatchRealtimeNotif(accountId, { href: directMatch[0], text: 'Thông báo đẩy trực tiếp (WebSocket)' });
+            return;
+          }
+
+          // Debounce 700ms to let GraphQL/toast provide the URL first; otherwise read warm bell dropdown immediately
+          if (!this._wsTriggerTimers.has(accountId) && !this._inFlightBellScan.has(accountId)) {
+            const t = setTimeout(() => {
+              this._wsTriggerTimers.delete(accountId);
+              this._triggerBellCheck(accountId, page, 'tín hiệu đẩy WebSocket').catch(() => {});
+            }, 700);
+            this._wsTriggerTimers.set(accountId, t);
+          }
+        } catch {
+          // ignore binary frames that cannot decode
+        }
+      });
+    });
+  }
+
+  async _triggerBellCheck(accountId, page, reason) {
+    if (this._inFlightBellScan.has(accountId)) return;
+    this._inFlightBellScan.add(accountId);
+    this.store.addLog({
+      level: 'info',
+      accountId,
+      flow: 'reply',
+      message: `Real-time: Phát hiện ${reason}, đang đọc nhanh bảng thông báo...`,
+    });
+    try {
+      const fastCount = await this._readInPageBellDropdown(accountId, page);
+      if (fastCount === 0) {
+        await this.workflows.runNotificationAndReplyScan({ includeFallback: false });
+      }
+    } catch {
+      // logged by workflow/queue
+    } finally {
+      this._inFlightBellScan.delete(accountId);
+    }
   }
 
   async _readInPageBellDropdown(accountId, page) {
@@ -123,11 +182,14 @@ export class RealtimeWatcher {
       clearInterval(this._timer);
       this._timer = null;
     }
+    for (const t of this._wsTriggerTimers.values()) clearTimeout(t);
+    this._wsTriggerTimers.clear();
     for (const accId of [...this._initializedAccounts]) {
       await this.browserManager.closePersistentContext(accId);
     }
     this._initializedAccounts.clear();
     this._lastBellCount.clear();
+    this._lastTitleCount.clear();
   }
 
   isListening(accountId) {
@@ -259,7 +321,7 @@ export class RealtimeWatcher {
           }
         }
 
-        // Signal 2: Notification Bell unread count
+        // Signal 2: Notification Bell unread count & document.title `(N) Facebook`
         let bellCount = null;
         const bell = document.querySelector(
           '[aria-label*="Thông báo"], [aria-label*="Notifications"]'
@@ -274,7 +336,9 @@ export class RealtimeWatcher {
             bellCount = badgeText ? Number(badgeText[1]) : 0;
           }
         }
-        return { toasts, bellCount };
+        const titleMatch = (document.title || '').match(/^\((\d+)\)/);
+        const titleCount = titleMatch ? Number(titleMatch[1]) : 0;
+        return { toasts, bellCount, titleCount };
       })
       .catch(() => null);
 
@@ -285,32 +349,27 @@ export class RealtimeWatcher {
     for (const toast of signals.toasts) {
       if (this._dispatchRealtimeNotif(accountId, toast)) {
         handledToast = true;
+        if (this._wsTriggerTimers.has(accountId)) {
+          clearTimeout(this._wsTriggerTimers.get(accountId));
+          this._wsTriggerTimers.delete(accountId);
+        }
       }
     }
 
-    // Handle Signal 2: Notification Bell count increased -> read warm in-page bell dropdown first!
-    if (typeof signals.bellCount === 'number') {
-      const prev = this._lastBellCount.get(accountId);
-      this._lastBellCount.set(accountId, signals.bellCount);
-      if (prev !== undefined && signals.bellCount > prev && !handledToast && !this._inFlightBellScan.has(accountId)) {
-        this._inFlightBellScan.add(accountId);
-        this.store.addLog({
-          level: 'info',
-          accountId,
-          flow: 'reply',
-          message: `Real-time: Chuông thông báo tăng (${prev} → ${signals.bellCount}), đọc nhanh bảng thông báo...`,
-        });
-        try {
-          const fastCount = await this._readInPageBellDropdown(accountId, page);
-          if (fastCount === 0) {
-            await this.workflows.runNotificationAndReplyScan({ includeFallback: false });
-          }
-        } catch {
-          // logged by workflow/queue
-        } finally {
-          this._inFlightBellScan.delete(accountId);
-        }
-      }
+    // Handle Signal 2: Notification Bell or document.title unread count increased
+    const prevBell = this._lastBellCount.get(accountId);
+    const prevTitle = this._lastTitleCount.get(accountId);
+    if (typeof signals.bellCount === 'number') this._lastBellCount.set(accountId, signals.bellCount);
+    if (typeof signals.titleCount === 'number') this._lastTitleCount.set(accountId, signals.titleCount);
+
+    const bellIncreased = prevBell !== undefined && typeof signals.bellCount === 'number' && signals.bellCount > prevBell;
+    const titleIncreased = prevTitle !== undefined && typeof signals.titleCount === 'number' && signals.titleCount > prevTitle;
+
+    if ((bellIncreased || titleIncreased) && !handledToast) {
+      const reason = bellIncreased
+        ? `chuông thông báo tăng (${prevBell} → ${signals.bellCount})`
+        : `tiêu đề Facebook báo thông báo mới (${prevTitle} → ${signals.titleCount})`;
+      await this._triggerBellCheck(accountId, page, reason);
     }
   }
 }

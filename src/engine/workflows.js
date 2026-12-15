@@ -490,9 +490,6 @@ export class WorkflowRunner {
         });
 
         await this.browserManager.withAccountPage(accountId, { headless: settings.headless }, async (page) => {
-          if (typeof this.adapter.enableFastReplyMode === 'function') {
-            await this.adapter.enableFastReplyMode(page);
-          }
           const comments = await this.adapter.extractPostComments(page, notif.href, { fast: true });
           this.store.updatePost(post.id, { lastScannedAt: this.now() });
           let currentReplyCount = post.replyCount || 0;
@@ -508,7 +505,6 @@ export class WorkflowRunner {
             this.store.markTemplateUsed('reply', picked.id);
 
             const ok = await this.adapter.replyToComment(page, notif.href, c, picked.renderedText, {
-              fast: true,
               alreadyOnPage: true,
             });
             if (ok) {
