@@ -68,3 +68,40 @@ test('Scheduler triggers due 08:30 slot on mid-day restart at 10:00 without trig
   assert.equal(scans, 1);
   assert.equal(bumps, 1);
 });
+
+test('Scheduler supports 1-minute comment scan interval and prevents overlapping scans', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-sched-1m-'));
+  const store = new Store(dir);
+  await store.init();
+  store.updateSettings({ notificationScanIntervalMinutes: 1 });
+
+  let scans = 0;
+  let releaseFirst;
+  const firstGate = new Promise((r) => (releaseFirst = r));
+
+  const workflows = {
+    runDailyPostSlot: async () => {},
+    runNotificationAndReplyScan: async () => {
+      scans += 1;
+      if (scans === 1) await firstGate;
+    },
+    runAutoBump: async () => {},
+  };
+
+  let fakeNow = new Date(2026, 11, 16, 10, 0, 0).getTime();
+  const sched = new Scheduler({ store, workflows, now: () => fakeNow, rng: () => 0.5 });
+
+  await sched.tick();
+  assert.equal(scans, 1);
+
+  // 65s later while first scan is still running -> must NOT overlap
+  fakeNow += 65_000;
+  await sched.tick();
+  assert.equal(scans, 1);
+
+  // Finish first scan, then next tick triggers scan #2
+  releaseFirst();
+  await new Promise((r) => setTimeout(r, 10));
+  await sched.tick();
+  assert.equal(scans, 2);
+});

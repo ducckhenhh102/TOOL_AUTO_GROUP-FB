@@ -9,7 +9,7 @@ function parseHHMMToMinutes(hhmm) {
  * Periodically checks active hours, multi-slot daily posting, comment scanning, and auto-bumping.
  */
 export class Scheduler {
-  constructor({ store, workflows, now = Date.now, rng = Math.random, tickIntervalMs = 60_000 }) {
+  constructor({ store, workflows, now = Date.now, rng = Math.random, tickIntervalMs = 15_000 }) {
     this.store = store;
     this.workflows = workflows;
     this.now = now;
@@ -17,6 +17,7 @@ export class Scheduler {
     this.tickIntervalMs = tickIntervalMs;
     this._timer = null;
     this._ticking = false;
+    this._notifScanInFlight = false;
     this._lastNotifScanAt = 0;
     this._lastBumpAt = 0;
     this._triggeredSlots = new Set();
@@ -63,10 +64,20 @@ export class Scheduler {
       const nowMinutes = date.getHours() * 60 + date.getMinutes();
 
       // 1. Auto-Reply (Notification scan + tiered fallback sweep)
-      const scanMs = (settings.notificationScanIntervalMinutes || 15) * 60_000;
-      if (nowMs - this._lastNotifScanAt >= scanMs) {
+      const scanMinutes = Math.max(1, Number(settings.notificationScanIntervalMinutes) || 1);
+      const scanMs = scanMinutes * 60_000;
+      if (!this._notifScanInFlight && nowMs - this._lastNotifScanAt >= scanMs) {
         this._lastNotifScanAt = nowMs;
-        this.workflows.runNotificationAndReplyScan({ includeFallback: true }).catch(() => {});
+        this._notifScanInFlight = true;
+        (async () => {
+          try {
+            await this.workflows.runNotificationAndReplyScan({ includeFallback: true });
+          } catch {
+            // logged by workflow/queue
+          } finally {
+            this._notifScanInFlight = false;
+          }
+        })();
       }
 
       // 2. Daily Multi-Slot Posting (non-blocking so 15m reply scans stay responsive)

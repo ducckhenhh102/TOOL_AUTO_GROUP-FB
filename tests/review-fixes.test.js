@@ -185,6 +185,7 @@ test('Bug 6: Scheduler.tick does not block 15m reply scan while daily post slot 
 
   await sched.tick();
   assert.equal(scans, 1);
+  await new Promise((r) => setTimeout(r, 5));
 
   fakeNow += 16 * 60_000;
   await sched.tick();
