@@ -248,8 +248,23 @@ export class WorkflowRunner {
     }
 
     const extractPostNumericId = (u) => {
-      const m = String(u || '').match(/\/(?:posts|permalink)\/(\d+)/i);
-      return m ? m[1] : '';
+      const str = String(u || '');
+      const pathMatch = str.match(/\/(?:posts|permalink)\/(\d+)/i);
+      if (pathMatch) return pathMatch[1];
+      try {
+        const parsed = new URL(str);
+        return parsed.searchParams.get('post_id') || '';
+      } catch {
+        return '';
+      }
+    };
+
+    const extractCommentId = (u) => {
+      try {
+        return new URL(String(u || '')).searchParams.get('comment_id') || '';
+      } catch {
+        return '';
+      }
     };
 
     await Promise.all(
@@ -281,38 +296,66 @@ export class WorkflowRunner {
               }
 
               const accPosts = this.store.listPosts().filter((p) => p.accountId === acc.id && p.status === 'TRACKED' && p.postUrl);
+              const accGroups = this.store.listGroups().filter((g) => g.accountId === acc.id);
+              const repliedSet = this.store.getRepliedKeySet();
               const targetPostsMap = new Map();
 
               for (const notif of commentNotifications) {
+                const notifCid = extractCommentId(notif.href);
+                if (notifCid && repliedSet.has(notifCid)) continue;
+
                 const notifBase = normalizeUrlBase(notif.href);
                 const notifPid = extractPostNumericId(notif.href);
                 const notifGroup = normalizeGroupUrl(notif.href);
+
                 let matchedPost = accPosts.find(
                   (p) => normalizeUrlBase(p.postUrl) === notifBase || (notifPid && extractPostNumericId(p.postUrl) === notifPid)
                 );
-                if (!matchedPost && notifGroup && (notifBase.includes('/posts/') || notifBase.includes('/permalink/'))) {
+
+                // If notification is a group comment on one of this account's groups not yet tracked in db.posts, auto-track it!
+                if (!matchedPost && notifGroup && notifPid) {
+                  const grp = accGroups.find((g) => normalizeGroupUrl(g.url) === notifGroup);
+                  if (grp) {
+                    const canonicalPostUrl = `${notifGroup}/posts/${notifPid}/`;
+                    matchedPost = this.store.addPost({
+                      accountId: acc.id,
+                      groupId: grp.id,
+                      groupUrl: notifGroup,
+                      groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
+                      postUrl: canonicalPostUrl,
+                      contentSnippet: notif.text.slice(0, 100),
+                      status: 'TRACKED',
+                      createdAt: this.now(),
+                    });
+                    accPosts.unshift(matchedPost);
+                  }
+                } else if (!matchedPost && notifGroup && (notifBase.includes('/posts/') || notifBase.includes('/permalink/'))) {
                   matchedPost = accPosts.find((p) => normalizeGroupUrl(p.groupUrl) === notifGroup);
                 }
+
                 if (matchedPost) {
-                  targetPostsMap.set(matchedPost.id, matchedPost);
+                  // Open the notification URL directly so Facebook hoists & shows the exact comment
+                  targetPostsMap.set(matchedPost.id, { post: matchedPost, scanUrl: notif.href });
                 }
               }
 
               if (manual) {
                 const trackWindowMs = (settings.trackWindowDays ?? 7) * 24 * 3600_000;
                 for (const p of accPosts) {
-                  if (nowMs - (p.createdAt || 0) <= trackWindowMs) {
-                    targetPostsMap.set(p.id, p);
+                  if (nowMs - (p.createdAt || 0) <= trackWindowMs && !targetPostsMap.has(p.id)) {
+                    targetPostsMap.set(p.id, { post: p, scanUrl: p.postUrl });
                   }
                 }
               } else if (includeFallback) {
                 for (const p of selectFallbackSweepPosts(accPosts, nowMs, settings)) {
-                  targetPostsMap.set(p.id, p);
+                  if (!targetPostsMap.has(p.id)) {
+                    targetPostsMap.set(p.id, { post: p, scanUrl: p.postUrl });
+                  }
                 }
               }
 
               let foundComments = 0;
-              for (const post of targetPostsMap.values()) {
+              for (const { post, scanUrl } of targetPostsMap.values()) {
                 if (this._isInterrupted(acc.id)) break;
                 if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'reply', settings)) {
                   this.store.addLog({
@@ -324,7 +367,7 @@ export class WorkflowRunner {
                   break;
                 }
 
-                const comments = await this.adapter.extractPostComments(page, post.postUrl);
+                const comments = await this.adapter.extractPostComments(page, scanUrl);
                 foundComments += comments.length;
                 this.store.updatePost(post.id, { lastScannedAt: this.now() });
                 let currentReplyCount = post.replyCount || 0;
@@ -339,7 +382,7 @@ export class WorkflowRunner {
                   if (!picked) break;
                   this.store.markTemplateUsed('reply', picked.id);
 
-                  const ok = await this.adapter.replyToComment(page, post.postUrl, c, picked.renderedText);
+                  const ok = await this.adapter.replyToComment(page, scanUrl, c, picked.renderedText);
                   if (ok) {
                     currentReplyCount += 1;
                     this.store.recordReply(decision.key, { postId: post.id, authorName: c.authorName });
@@ -365,7 +408,7 @@ export class WorkflowRunner {
                 level: 'info',
                 accountId: acc.id,
                 flow: 'reply',
-                message: `Quét xong ${targetPostsMap.size} bài (tìm thấy ${foundComments} bình luận, đã trả lời ${summary.replied} khách).`,
+                message: `Quét xong ${targetPostsMap.size} bài (${commentNotifications.length} thông báo bình luận nhóm, ${foundComments} bình luận, đã trả lời ${summary.replied} khách).`,
               });
             });
           },

@@ -243,7 +243,7 @@ export class FacebookAdapter {
   async scanNotifications(page, baseUrl = 'https://www.facebook.com') {
     if (!page.url().includes('/notifications')) {
       await page.goto(`${baseUrl}/notifications`, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(isLocalFixture(page) ? 300 : 3500);
     }
     await assertAuthenticated(page);
 
@@ -264,11 +264,18 @@ export class FacebookAdapter {
 
     const commentNotifications = [];
     const approvalNotifications = [];
+    const seenHrefs = new Set();
     for (const item of items) {
       const fullHref = new URL(item.href, page.url()).toString();
+      if (seenHrefs.has(fullHref)) continue;
+      seenHrefs.add(fullHref);
+
       if (FB_SELECTORS.notifApprovalRe.test(item.text)) {
         approvalNotifications.push({ href: fullHref, text: item.text });
-      } else if (FB_SELECTORS.notifCommentRe.test(item.text)) {
+      } else if (
+        fullHref.includes('notif_t=group_comment') ||
+        (fullHref.includes('/groups/') && FB_SELECTORS.notifCommentRe.test(item.text))
+      ) {
         commentNotifications.push({ href: fullHref, text: item.text });
       }
     }
@@ -291,73 +298,80 @@ export class FacebookAdapter {
 
     return page.evaluate(() => {
       const allArticles = Array.from(document.querySelectorAll('[role="article"]'));
-      const topLevelByAria = allArticles.filter((el) => /^(bình luận của|comment by)/i.test(el.getAttribute('aria-label') || ''));
+      const topLevelByAria = allArticles.filter((el) =>
+        /^(bình luận dưới tên|bình luận của|comment by)/i.test(el.getAttribute('aria-label') || '')
+      );
       const commentEls =
         topLevelByAria.length > 0
           ? topLevelByAria
           : allArticles
               .filter((el) => !el.querySelector('[data-testid="comment-box-main"]'))
-              .filter((el) => !/^(phản hồi của|reply by)/i.test(el.getAttribute('aria-label') || ''))
+              .filter((el) => !/^(phản hồi của|phản hồi dưới tên|trả lời của|reply by)/i.test(el.getAttribute('aria-label') || ''))
               .filter((el) => !el.querySelector('[role="article"]'));
 
-      return commentEls
-        .map((el) => {
-          let cid = el.getAttribute('data-comment-id') || '';
-          if (!cid) {
-            const cidLink = el.querySelector('a[href*="comment_id="]');
-            if (cidLink) {
-              try {
-                const u = new URL(cidLink.getAttribute('href'), location.href);
-                cid = u.searchParams.get('comment_id') || '';
-              } catch {
-                // ignore
-              }
+      const seenIds = new Set();
+      const results = [];
+      for (const el of commentEls) {
+        let cid = el.getAttribute('data-comment-id') || '';
+        if (!cid) {
+          const cidLink = el.querySelector('a[href*="comment_id="]');
+          if (cidLink) {
+            try {
+              const u = new URL(cidLink.getAttribute('href'), location.href);
+              cid = u.searchParams.get('comment_id') || '';
+            } catch {
+              // ignore
             }
           }
+        }
+        if (cid && seenIds.has(cid)) continue;
+        if (cid) seenIds.add(cid);
 
-          const links = Array.from(el.querySelectorAll('a[href]'));
-          const authorLink = links.find((a) => {
-            const h = a.getAttribute('href') || '';
-            const t = (a.innerText || '').trim();
-            return t && !h.includes('comment_id=');
-          });
-          const authorName = (authorLink?.innerText || '').trim();
-          const rawHref = authorLink?.getAttribute('href') || '';
-          let authorUrl = rawHref;
-          try {
-            if (rawHref) authorUrl = new URL(rawHref, location.href).toString();
-          } catch {
-            // keep rawHref
-          }
+        const links = Array.from(el.querySelectorAll('a[href]'));
+        const authorLink = links.find((a) => {
+          const h = a.getAttribute('href') || '';
+          const t = (a.innerText || '').trim();
+          return t && !h.includes('comment_id=');
+        });
+        const authorName = (authorLink?.innerText || '').trim();
+        const rawHref = authorLink?.getAttribute('href') || '';
+        let authorUrl = rawHref;
+        try {
+          if (rawHref) authorUrl = new URL(rawHref, location.href).toString();
+        } catch {
+          // keep rawHref
+        }
 
-          let text = '';
-          const explicitText = el.querySelector('[data-comment-text]');
-          if (explicitText) {
-            text = (explicitText.innerText || '').trim();
-          } else {
-            const dirNodes = Array.from(el.querySelectorAll('[dir="auto"]'))
-              .map((n) => (n.innerText || '').trim())
-              .filter((t) => t && t !== authorName);
-            text = dirNodes.join(' ').trim();
-          }
+        let text = '';
+        const explicitText = el.querySelector('[data-comment-text]');
+        if (explicitText) {
+          text = (explicitText.innerText || '').trim();
+        } else {
+          const dirNodes = Array.from(el.querySelectorAll('[dir="auto"]'))
+            .map((n) => (n.innerText || '').trim())
+            .filter((t) => t && t !== authorName);
+          text = dirNodes.join(' ').trim();
+        }
 
-          const nestedCount = el.querySelectorAll('[role="article"]').length;
-          return {
+        const nestedCount = el.querySelectorAll('[role="article"]').length;
+        if (authorName || text) {
+          results.push({
             commentId: cid,
             authorName,
             authorUrl,
             text,
             alreadyRepliedInDom: nestedCount > 0,
-          };
-        })
-        .filter((c) => c.authorName || c.text);
+          });
+        }
+      }
+      return results;
     });
   }
 
   async replyToComment(page, postUrl, targetComment, replyText) {
     if (!page.url().includes(postUrl)) {
       await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(isLocalFixture(page) ? 300 : 2500);
     }
     await assertAuthenticated(page);
 
@@ -365,10 +379,13 @@ export class FacebookAdapter {
     const count = await articles.count();
     for (let i = 0; i < count; i++) {
       const art = articles.nth(i);
+      if (!(await art.isVisible({ timeout: 500 }).catch(() => false))) continue;
       const aria = (await art.getAttribute('aria-label').catch(() => '')) || '';
-      if (/^(phản hồi của|reply by)/i.test(aria)) continue;
-      // Skip outer post container if it wraps comment articles
-      const hasInnerCommentAria = await art.locator('[role="article"][aria-label*="Bình luận của"], [role="article"][aria-label*="Comment by"]').count().catch(() => 0);
+      if (/^(phản hồi của|phản hồi dưới tên|trả lời của|reply by)/i.test(aria)) continue;
+      const hasInnerCommentAria = await art
+        .locator('[role="article"][aria-label*="Bình luận"], [role="article"][aria-label*="Comment by"]')
+        .count()
+        .catch(() => 0);
       if (hasInnerCommentAria > 0) continue;
 
       const cidAttr = (await art.getAttribute('data-comment-id').catch(() => '')) || '';
@@ -386,7 +403,7 @@ export class FacebookAdapter {
       const replyBtn = await firstVisible(art, FB_SELECTORS.replyButton, 1500);
       if (!replyBtn) continue;
       await replyBtn.click();
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(500);
 
       let box = art.locator('[role="textbox"][contenteditable="true"]').first();
       if (!(await box.isVisible({ timeout: 1000 }).catch(() => false))) {
@@ -398,7 +415,7 @@ export class FacebookAdapter {
       if (!(await box.isVisible({ timeout: 1000 }).catch(() => false))) {
         box = page
           .locator(
-            '[role="textbox"][aria-label*="Phản hồi"], [role="textbox"][aria-label*="Trả lời"], [role="textbox"][aria-label*="Reply"]'
+            '[role="textbox"][aria-label*="Trả lời"], [role="textbox"][aria-label*="Phản hồi"], [role="textbox"][aria-label*="Reply"]'
           )
           .last();
       }
@@ -414,7 +431,7 @@ export class FacebookAdapter {
       } else {
         await box.press('Enter');
       }
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(isLocalFixture(page) ? 400 : 1200);
       await humanPause(page, 1800, 3500);
       return true;
     }

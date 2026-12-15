@@ -46,6 +46,8 @@ export const FB_SELECTORS = {
   ],
   commentArticle: '[role="article"]',
   replyButton: [
+    '[role="button"]:has-text("Trả lời")',
+    'button:has-text("Trả lời")',
     '[role="button"]:has-text("Phản hồi")',
     'button:has-text("Phản hồi")',
     '[role="button"]:has-text("Reply")',

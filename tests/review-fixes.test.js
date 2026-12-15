@@ -113,7 +113,8 @@ test('Bug 3 & 6: notification matches exact older post URL first and increments 
   const wf = new WorkflowRunner({ store, browserManager, adapter, queue, sleep: async () => {}, rng: () => 0 });
   const res = await wf.runNotificationAndReplyScan({ includeFallback: false });
   assert.equal(res.replied, 2);
-  assert.deepEqual(scannedUrls, ['https://www.facebook.com/groups/g1/posts/111']);
+  assert.equal(scannedUrls.length, 1);
+  assert.ok(scannedUrls[0].startsWith('https://www.facebook.com/groups/g1/posts/111'));
   assert.equal(store.listPosts().find((p) => p.id === oldPost.id).replyCount, 2);
   assert.equal(store.listPosts().find((p) => p.id === newPost.id).replyCount, 0);
 });

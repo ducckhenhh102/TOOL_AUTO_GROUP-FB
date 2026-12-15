@@ -142,6 +142,43 @@ test('extractPostComments, replyToComment, and detectProfileIdentity work on nes
   }
 });
 
+test('Notification with ?post_id=...&comment_id=...&notif_t=group_comment auto-tracks and replies to customer', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-notif-pid-'));
+  const store = new Store(dir);
+  await store.init();
+  store.upsertAccount({ id: 'a1', name: 'Nick 1', status: 'READY' });
+  store.addGroup({ url: 'https://www.facebook.com/groups/2117016389002565', accountId: 'a1', name: 'xe ghép tb-hp' });
+  store.addTemplate({ type: 'reply', text: 'Liên hệ SĐT 08.854.523 nhé!' });
+
+  const replied = [];
+  const browserManager = { isManualLoginActive: () => false, withAccountPage: async (_id, _o, fn) => fn({}) };
+  const queue = new AccountQueueManager({ store, browserManager });
+  const adapter = {
+    scanNotifications: async () => ({
+      approvalNotifications: [],
+      commentNotifications: [
+        {
+          href: 'https://www.facebook.com/groups/2117016389002565/?post_id=2117033389000865&comment_id=2117044342333103&notif_t=group_comment&ref=notif',
+          text: 'Chưa đọc Quang Đức đã bình luận về bài viết của bạn trong xe ghép tb-hp. 6 phút',
+        },
+      ],
+    }),
+    extractPostComments: async () => [
+      { commentId: '2117044342333103', authorName: 'Quang Đức', authorUrl: 'https://www.facebook.com/quangduc', text: 'Chào bạn mình muốn đặt xe' },
+    ],
+    replyToComment: async (_p, _u, target, text) => {
+      replied.push({ commentId: target.commentId, text });
+      return true;
+    },
+  };
+
+  const wf = new WorkflowRunner({ store, browserManager, adapter, queue, sleep: async () => {}, rng: () => 0 });
+  const res = await wf.runNotificationAndReplyScan({ includeFallback: false });
+  assert.equal(res.replied, 1);
+  assert.deepEqual(replied, [{ commentId: '2117044342333103', text: 'Liên hệ SĐT 08.854.523 nhé!' }]);
+  assert.equal(store.listPosts().length, 1);
+});
+
 test('Manual comment scan re-scans recently scanned tracked posts immediately', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-manual-scan-'));
   const store = new Store(dir);
