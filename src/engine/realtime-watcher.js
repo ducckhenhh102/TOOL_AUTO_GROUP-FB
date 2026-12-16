@@ -1,4 +1,5 @@
 import { isWithinActiveHours } from '../core/normalize.js';
+import { isOwnPostCommentNotification } from '../core/rules.js';
 import { CheckpointError, ProfileLockedError } from '../browser/browser-manager.js';
 import { assertAuthenticated } from '../browser/facebook-adapter.js';
 
@@ -43,6 +44,7 @@ export class RealtimeWatcher {
   }
 
   _dispatchRealtimeNotif(accountId, notif) {
+    if (!isOwnPostCommentNotification(notif?.href, notif?.text)) return false;
     const cid = extractCommentIdFromUrl(notif.href);
     const key = cid || notif.href;
     if (this._seenToastKeys.has(key) || (cid && this.store.hasReplied(cid))) return false;
@@ -71,8 +73,8 @@ export class RealtimeWatcher {
         const matches = unescaped.match(/https:\/\/(?:www\.|m\.)?facebook\.com\/groups\/[^"\\'\s]+(?:notif_t=group_comment|comment_id=\d+)[^"\\'\s]*/g);
         if (!matches) return;
         for (const href of matches) {
-          if (href.includes('notif_t=group_comment') || (href.includes('post_id=') && href.includes('comment_id='))) {
-            const dispatched = this._dispatchRealtimeNotif(accountId, { href, text: 'Thông báo bình luận mới (Real-time)' });
+          if (isOwnPostCommentNotification(href, '')) {
+            const dispatched = this._dispatchRealtimeNotif(accountId, { href, text: '' });
             if (dispatched && this._wsTriggerTimers.has(accountId)) {
               clearTimeout(this._wsTriggerTimers.get(accountId));
               this._wsTriggerTimers.delete(accountId);
@@ -95,8 +97,8 @@ export class RealtimeWatcher {
             .replace(/\\\//g, '/')
             .replace(/\\u0026/g, '&')
             .match(/https:\/\/(?:www\.|m\.)?facebook\.com\/groups\/[^"\\'\s]+(?:notif_t=group_comment|comment_id=\d+)[^"\\'\s]*/);
-          if (directMatch) {
-            this._dispatchRealtimeNotif(accountId, { href: directMatch[0], text: 'Thông báo đẩy trực tiếp (WebSocket)' });
+          if (directMatch && isOwnPostCommentNotification(directMatch[0], '')) {
+            this._dispatchRealtimeNotif(accountId, { href: directMatch[0], text: '' });
             return;
           }
 

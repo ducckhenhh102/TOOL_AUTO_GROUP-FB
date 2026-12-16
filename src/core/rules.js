@@ -1,5 +1,49 @@
 import { buildCommentFingerprint, normalizeProfileUrl, normalizeText } from './normalize.js';
 
+const OTHER_POST_RE =
+  /cũng đã bình luận|đã trả lời bình luận|đã nêu bật|thước phim|từ chối bài viết|also commented|replied to a comment|mentioned you|highlighted a comment/i;
+const OWN_POST_PHRASE_RE = /bài viết của bạn|your post/i;
+
+/**
+ * Strictly checks whether a Facebook notification link/text represents a direct comment
+ * on the user's OWN group post (rejecting follows, replies on other people's posts, mentions, etc.).
+ * @param {string} href
+ * @param {string} [text]
+ * @returns {boolean}
+ */
+export function isOwnPostCommentNotification(href, text = '') {
+  if (!href || typeof href !== 'string') return false;
+  let url;
+  try {
+    url = new URL(href);
+  } catch {
+    return false;
+  }
+
+  if (!url.pathname.includes('/groups/')) return false;
+
+  const notifType = (url.searchParams.get('notif_t') || '').toLowerCase();
+  if (notifType) {
+    if (notifType !== 'group_comment') return false;
+  }
+
+  const trimmedText = String(text || '').trim();
+  if (trimmedText) {
+    if (OTHER_POST_RE.test(trimmedText)) return false;
+    // Reject "bình luận về bài viết của <Tên người khác>" when not "của bạn"
+    if (/bình luận về bài viết của\s+/i.test(trimmedText) && !OWN_POST_PHRASE_RE.test(trimmedText)) {
+      return false;
+    }
+    if (/commented on\s+.+?'s post/i.test(trimmedText) && !OWN_POST_PHRASE_RE.test(trimmedText)) {
+      return false;
+    }
+  } else if (!notifType) {
+    return false;
+  }
+
+  return Boolean(notifType === 'group_comment' || url.searchParams.get('comment_id') || OWN_POST_PHRASE_RE.test(trimmedText));
+}
+
 /**
  * Checks if a comment belongs to any of the user's configured Facebook accounts.
  * @param {{ authorUrl?: string, authorName?: string }} comment

@@ -142,12 +142,20 @@ test('extractPostComments, replyToComment, and detectProfileIdentity work on nes
   }
 });
 
-test('Notification with ?post_id=...&comment_id=...&notif_t=group_comment auto-tracks and replies to customer', async () => {
+test('Notification with ?post_id=...&comment_id=...&notif_t=group_comment matches tracked own post and replies to customer', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-notif-pid-'));
   const store = new Store(dir);
   await store.init();
   store.upsertAccount({ id: 'a1', name: 'Nick 1', status: 'READY' });
-  store.addGroup({ url: 'https://www.facebook.com/groups/2117016389002565', accountId: 'a1', name: 'xe ghép tb-hp' });
+  const grp = store.addGroup({ url: 'https://www.facebook.com/groups/2117016389002565', accountId: 'a1', name: 'xe ghép tb-hp' });
+  store.addPost({
+    accountId: 'a1',
+    groupId: grp.id,
+    groupUrl: grp.url,
+    groupName: grp.name,
+    postUrl: 'https://www.facebook.com/groups/2117016389002565/posts/2117033389000865/',
+    status: 'TRACKED',
+  });
   store.addTemplate({ type: 'reply', text: 'Liên hệ SĐT 08.854.523 nhé!' });
 
   const replied = [];

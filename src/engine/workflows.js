@@ -1,6 +1,7 @@
 import { getLocalDateKey, isWithinActiveHours, normalizeGroupUrl } from '../core/normalize.js';
 import {
   hasQuota,
+  isOwnPostCommentNotification,
   selectBumpCandidateForGroup,
   selectDueGroupsForSlot,
   selectFallbackSweepPosts,
@@ -197,7 +198,7 @@ export class WorkflowRunner {
                     groupId: grp.id,
                     groupUrl: grp.url,
                     groupName: grp.name,
-                    postUrl: result.postUrl || grp.url,
+                    postUrl: result.postUrl || '',
                     contentSnippet: picked.renderedText,
                     status: 'TRACKED',
                     slotKey: `${dateKey}:${effectiveSlot}`,
@@ -296,45 +297,23 @@ export class WorkflowRunner {
               }
 
               const accPosts = this.store.listPosts().filter((p) => p.accountId === acc.id && p.status === 'TRACKED' && p.postUrl);
-              const accGroups = this.store.listGroups().filter((g) => g.accountId === acc.id);
               const repliedSet = this.store.getRepliedKeySet();
               const targetPostsMap = new Map();
 
               for (const notif of commentNotifications) {
+                if (!isOwnPostCommentNotification(notif.href, notif.text)) continue;
                 const notifCid = extractCommentId(notif.href);
                 if (notifCid && repliedSet.has(notifCid)) continue;
 
                 const notifBase = normalizeUrlBase(notif.href);
                 const notifPid = extractPostNumericId(notif.href);
-                const notifGroup = normalizeGroupUrl(notif.href);
 
-                let matchedPost = accPosts.find(
+                // Strictly match ONLY posts already published/tracked by this account (never auto-track other posts)
+                const matchedPost = accPosts.find(
                   (p) => normalizeUrlBase(p.postUrl) === notifBase || (notifPid && extractPostNumericId(p.postUrl) === notifPid)
                 );
 
-                // If notification is a group comment on one of this account's groups not yet tracked in db.posts, auto-track it!
-                if (!matchedPost && notifGroup && notifPid) {
-                  const grp = accGroups.find((g) => normalizeGroupUrl(g.url) === notifGroup);
-                  if (grp) {
-                    const canonicalPostUrl = `${notifGroup}/posts/${notifPid}/`;
-                    matchedPost = this.store.addPost({
-                      accountId: acc.id,
-                      groupId: grp.id,
-                      groupUrl: notifGroup,
-                      groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
-                      postUrl: canonicalPostUrl,
-                      contentSnippet: notif.text.slice(0, 100),
-                      status: 'TRACKED',
-                      createdAt: this.now(),
-                    });
-                    accPosts.unshift(matchedPost);
-                  }
-                } else if (!matchedPost && notifGroup && (notifBase.includes('/posts/') || notifBase.includes('/permalink/'))) {
-                  matchedPost = accPosts.find((p) => normalizeGroupUrl(p.groupUrl) === notifGroup);
-                }
-
                 if (matchedPost) {
-                  // Open the notification URL directly so Facebook hoists & shows the exact comment
                   targetPostsMap.set(matchedPost.id, { post: matchedPost, scanUrl: notif.href });
                 }
               }
@@ -432,6 +411,8 @@ export class WorkflowRunner {
     const replyTemplates = this.store.listTemplates('reply');
     if (replyTemplates.filter((t) => t.enabled !== false).length === 0) return { replied: 0 };
 
+    if (!isOwnPostCommentNotification(notif?.href, notif?.text)) return { replied: 0 };
+
     let notifCid = '';
     let notifPid = '';
     try {
@@ -457,29 +438,13 @@ export class WorkflowRunner {
       run: async () => {
         if (!hasQuota(this.store.getDailyStats(accountId, dateKey), 'reply', settings)) return;
 
-        const notifGroup = normalizeGroupUrl(notif.href);
-        const accPosts = this.store.listPosts().filter((p) => p.accountId === accountId && p.status === 'TRACKED');
-        const accGroups = this.store.listGroups().filter((g) => g.accountId === accountId);
+        const accPosts = this.store.listPosts().filter((p) => p.accountId === accountId && p.status === 'TRACKED' && p.postUrl);
 
-        let post = accPosts.find((p) => {
+        // Strictly match ONLY posts already published by this account/tool (never auto-track other posts)
+        const post = accPosts.find((p) => {
           if (notifPid && String(p.postUrl || '').includes(notifPid)) return true;
           return normalizeUrlBase(p.postUrl) === normalizeUrlBase(notif.href);
         });
-
-        if (!post && notifGroup && notifPid) {
-          const grp = accGroups.find((g) => normalizeGroupUrl(g.url) === notifGroup);
-          if (!grp) return;
-          post = this.store.addPost({
-            accountId,
-            groupId: grp.id,
-            groupUrl: notifGroup,
-            groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
-            postUrl: `${notifGroup}/posts/${notifPid}/`,
-            contentSnippet: String(notif.text || '').slice(0, 100),
-            status: 'TRACKED',
-            createdAt: this.now(),
-          });
-        }
         if (!post) return;
 
         this.store.addLog({

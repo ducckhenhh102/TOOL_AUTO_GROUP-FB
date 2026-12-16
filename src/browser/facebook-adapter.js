@@ -1,4 +1,5 @@
 import { normalizeGroupUrl, normalizeProfileUrl, normalizeText } from '../core/normalize.js';
+import { isOwnPostCommentNotification } from '../core/rules.js';
 import { CheckpointError } from './browser-manager.js';
 import { FB_SELECTORS } from './selectors.js';
 
@@ -272,10 +273,7 @@ export class FacebookAdapter {
 
       if (FB_SELECTORS.notifApprovalRe.test(item.text)) {
         approvalNotifications.push({ href: fullHref, text: item.text });
-      } else if (
-        fullHref.includes('notif_t=group_comment') ||
-        (fullHref.includes('/groups/') && FB_SELECTORS.notifCommentRe.test(item.text))
-      ) {
+      } else if (isOwnPostCommentNotification(fullHref, item.text)) {
         commentNotifications.push({ href: fullHref, text: item.text });
       }
     }
