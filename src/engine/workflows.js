@@ -297,21 +297,54 @@ export class WorkflowRunner {
               }
 
               const accPosts = this.store.listPosts().filter((p) => p.accountId === acc.id && p.status === 'TRACKED' && p.postUrl);
+              const enabledGroups = this.store.listGroups().filter((g) => g.accountId === acc.id && g.enabled !== false);
               const repliedSet = this.store.getRepliedKeySet();
               const targetPostsMap = new Map();
 
               for (const notif of commentNotifications) {
-                if (!isOwnPostCommentNotification(notif.href, notif.text)) continue;
                 const notifCid = extractCommentId(notif.href);
                 if (notifCid && repliedSet.has(notifCid)) continue;
 
                 const notifBase = normalizeUrlBase(notif.href);
                 const notifPid = extractPostNumericId(notif.href);
+                const notifGroup = normalizeGroupUrl(notif.href);
+                const isStrictOwnPost = isOwnPostCommentNotification(notif.href, notif.text);
 
-                // Strictly match ONLY posts already published/tracked by this account (never auto-track other posts)
-                const matchedPost = accPosts.find(
+                // 1. Check posts already tracked by this account
+                let matchedPost = accPosts.find(
                   (p) => normalizeUrlBase(p.postUrl) === notifBase || (notifPid && extractPostNumericId(p.postUrl) === notifPid)
                 );
+
+                // Reject explicitly non-own-post notifications (e.g. group_comment_follow / other author)
+                if (!matchedPost && !isStrictOwnPost) continue;
+                if (matchedPost) {
+                  let nt = '';
+                  try {
+                    nt = (new URL(notif.href).searchParams.get('notif_t') || '').toLowerCase();
+                  } catch {
+                    // ignore
+                  }
+                  if (nt && nt !== 'group_comment') continue;
+                }
+
+                // 2. If user posted MANUALLY in one of their SELECTED (enabled) groups, auto-track & reply!
+                if (!matchedPost && isStrictOwnPost && notifGroup && notifPid) {
+                  const grp = enabledGroups.find((g) => normalizeGroupUrl(g.url) === notifGroup);
+                  if (grp) {
+                    const canonicalPostUrl = `${notifGroup}/posts/${notifPid}/`;
+                    matchedPost = this.store.addPost({
+                      accountId: acc.id,
+                      groupId: grp.id,
+                      groupUrl: notifGroup,
+                      groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
+                      postUrl: canonicalPostUrl,
+                      contentSnippet: String(notif.text || 'Bài đăng thủ công của tài khoản').slice(0, 100),
+                      status: 'TRACKED',
+                      createdAt: this.now(),
+                    });
+                    accPosts.unshift(matchedPost);
+                  }
+                }
 
                 if (matchedPost) {
                   targetPostsMap.set(matchedPost.id, { post: matchedPost, scanUrl: notif.href });
@@ -438,13 +471,30 @@ export class WorkflowRunner {
       run: async () => {
         if (!hasQuota(this.store.getDailyStats(accountId, dateKey), 'reply', settings)) return;
 
+        const notifGroup = normalizeGroupUrl(notif.href);
         const accPosts = this.store.listPosts().filter((p) => p.accountId === accountId && p.status === 'TRACKED' && p.postUrl);
+        const enabledGroups = this.store.listGroups().filter((g) => g.accountId === accountId && g.enabled !== false);
 
-        // Strictly match ONLY posts already published by this account/tool (never auto-track other posts)
-        const post = accPosts.find((p) => {
+        let post = accPosts.find((p) => {
           if (notifPid && String(p.postUrl || '').includes(notifPid)) return true;
           return normalizeUrlBase(p.postUrl) === normalizeUrlBase(notif.href);
         });
+
+        // Allow manual posts authored by this account inside selected (enabled) groups
+        if (!post && notifGroup && notifPid) {
+          const grp = enabledGroups.find((g) => normalizeGroupUrl(g.url) === notifGroup);
+          if (!grp) return;
+          post = this.store.addPost({
+            accountId,
+            groupId: grp.id,
+            groupUrl: notifGroup,
+            groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
+            postUrl: `${notifGroup}/posts/${notifPid}/`,
+            contentSnippet: String(notif.text || 'Bài đăng thủ công của tài khoản').slice(0, 100),
+            status: 'TRACKED',
+            createdAt: this.now(),
+          });
+        }
         if (!post) return;
 
         this.store.addLog({

@@ -41,7 +41,7 @@ export function isOwnPostCommentNotification(href, text = '') {
     return false;
   }
 
-  return Boolean(notifType === 'group_comment' || url.searchParams.get('comment_id') || OWN_POST_PHRASE_RE.test(trimmedText));
+  return Boolean(notifType === 'group_comment' || OWN_POST_PHRASE_RE.test(trimmedText));
 }
 
 /**

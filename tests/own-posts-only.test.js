@@ -8,7 +8,7 @@ import { Store } from '../src/storage/store.js';
 import { AccountQueueManager } from '../src/engine/account-queue.js';
 import { WorkflowRunner } from '../src/engine/workflows.js';
 
-test('isOwnPostCommentNotification accepts ONLY exact notif_t=group_comment on user own post', () => {
+test('isOwnPostCommentNotification accepts ONLY exact notif_t=group_comment or explicit own-post wording', () => {
   assert.equal(
     isOwnPostCommentNotification(
       'https://www.facebook.com/groups/111/?post_id=222&comment_id=333&notif_t=group_comment&ref=notif',
@@ -16,8 +16,15 @@ test('isOwnPostCommentNotification accepts ONLY exact notif_t=group_comment on u
     ),
     true
   );
+  assert.equal(
+    isOwnPostCommentNotification(
+      'https://www.facebook.com/groups/111/posts/222/?comment_id=333',
+      'Khách đã bình luận về bài viết của bạn trong xe ghép'
+    ),
+    true
+  );
 
-  // Rejects group_comment_follow, group_comment_reply, comment_mention, close_friend_comment
+  // Rejects follow, reply on other posts, mentions, other authors, or bare comment_id without own-post signal
   assert.equal(
     isOwnPostCommentNotification(
       'https://www.facebook.com/groups/111/?post_id=222&comment_id=333&notif_t=group_comment_follow&ref=notif',
@@ -48,24 +55,34 @@ test('isOwnPostCommentNotification accepts ONLY exact notif_t=group_comment on u
   );
 });
 
-test('WorkflowRunner strictly replies ONLY to posts already tracked in db.posts and NEVER auto-tracks or replies on other posts', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-own-only-'));
+test('Replies on ALL own posts (tool or manual) inside selected enabled groups, ignores unselected/disabled groups and other people posts', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-own-grp-'));
   const store = new Store(dir);
   await store.init();
   store.upsertAccount({ id: 'a1', name: 'Nick 1', status: 'READY' });
-  const grp = store.addGroup({ url: 'https://www.facebook.com/groups/2076393319729275', accountId: 'a1', name: 'xe ghép tb-hnoi' });
+  const selectedGrp = store.addGroup({
+    url: 'https://www.facebook.com/groups/2076393319729275',
+    accountId: 'a1',
+    name: 'xe ghép tb-hnoi',
+    enabled: true,
+  });
+  store.addGroup({
+    url: 'https://www.facebook.com/groups/9999999999999999',
+    accountId: 'a1',
+    name: 'nhóm đã tắt',
+    enabled: false,
+  });
   store.addTemplate({ type: 'reply', text: 'Liên hệ SĐT 08.854.523 nhé!' });
 
-  // Only THIS post was published by our tool
+  // 1 post published by tool
   store.addPost({
-    id: 'my-own-post',
+    id: 'tool-post',
     accountId: 'a1',
-    groupId: grp.id,
-    groupUrl: grp.url,
-    groupName: grp.name,
-    postUrl: 'https://www.facebook.com/groups/2076393319729275/posts/999000111/',
+    groupId: selectedGrp.id,
+    groupUrl: selectedGrp.url,
+    groupName: selectedGrp.name,
+    postUrl: 'https://www.facebook.com/groups/2076393319729275/posts/100001/',
     status: 'TRACKED',
-    slotKey: '2026-12-16:08:30',
   });
 
   const repliedPostUrls = [];
@@ -75,28 +92,36 @@ test('WorkflowRunner strictly replies ONLY to posts already tracked in db.posts 
     scanNotifications: async () => ({
       approvalNotifications: [],
       commentNotifications: [
-        // Another person's post in the SAME group!
+        // Case 1: Own post published by tool in selected group -> REPLY
         {
-          href: 'https://www.facebook.com/groups/2076393319729275/?post_id=888777666&comment_id=c-other&notif_t=group_comment&ref=notif',
-          text: 'Khách A đã bình luận về bài viết của bạn trong xe ghép tb-hnoi',
+          href: 'https://www.facebook.com/groups/2076393319729275/?post_id=100001&comment_id=c-tool&notif_t=group_comment&ref=notif',
+          text: 'Khách 1 đã bình luận về bài viết của bạn trong xe ghép tb-hnoi',
         },
-        // Follow notification on another person's post
+        // Case 2: Own post published MANUALLY by account in selected group -> AUTO-TRACK & REPLY
         {
-          href: 'https://www.facebook.com/groups/2076393319729275/?post_id=777666555&comment_id=c-follow&notif_t=group_comment_follow&ref=notif',
-          text: 'Khách B cũng đã bình luận',
+          href: 'https://www.facebook.com/groups/2076393319729275/?post_id=200002&comment_id=c-manual&notif_t=group_comment&ref=notif',
+          text: 'Khách 2 đã bình luận về bài viết của bạn trong xe ghép tb-hnoi',
         },
-        // Notification on OUR published post!
+        // Case 3: Own post in a DISABLED group -> IGNORE
         {
-          href: 'https://www.facebook.com/groups/2076393319729275/?post_id=999000111&comment_id=c-mine&notif_t=group_comment&ref=notif',
-          text: 'Khách C đã bình luận về bài viết của bạn trong xe ghép tb-hnoi',
+          href: 'https://www.facebook.com/groups/9999999999999999/?post_id=300003&comment_id=c-disabled&notif_t=group_comment&ref=notif',
+          text: 'Khách 3 đã bình luận về bài viết của bạn trong nhóm đã tắt',
+        },
+        // Case 4: Own post in an UNSELECTED group -> IGNORE
+        {
+          href: 'https://www.facebook.com/groups/8888888888888888/?post_id=400004&comment_id=c-unselected&notif_t=group_comment&ref=notif',
+          text: 'Khách 4 đã bình luận về bài viết của bạn trong nhóm lạ',
+        },
+        // Case 5: SOMEONE ELSE'S post in selected group (group_comment_follow) -> IGNORE
+        {
+          href: 'https://www.facebook.com/groups/2076393319729275/?post_id=500005&comment_id=c-other&notif_t=group_comment_follow&ref=notif',
+          text: 'Khách 5 cũng đã bình luận về bài viết của Tài Xế Khác',
         },
       ],
     }),
     extractPostComments: async (_page, url) => {
-      if (url.includes('999000111')) {
-        return [{ commentId: 'c-mine', authorName: 'Khách C', authorUrl: 'https://www.facebook.com/khachc', text: 'Đặt xe ạ' }];
-      }
-      return [{ commentId: 'c-other', authorName: 'Khách A', authorUrl: 'https://www.facebook.com/khacha', text: 'Hỏi xe' }];
+      const cid = new URL(url).searchParams.get('comment_id') || 'c-x';
+      return [{ commentId: cid, authorName: 'Khách', authorUrl: `https://www.facebook.com/${cid}`, text: 'Đặt xe ạ' }];
     },
     replyToComment: async (_page, url) => {
       repliedPostUrls.push(url);
@@ -105,19 +130,25 @@ test('WorkflowRunner strictly replies ONLY to posts already tracked in db.posts 
   };
 
   const wf = new WorkflowRunner({ store, browserManager, adapter, queue, sleep: async () => {}, rng: () => 0 });
+  const res = await wf.runNotificationAndReplyScan({ includeFallback: false });
 
-  // 1. Real-time notification for OTHER post (888777666) in same group -> MUST BE IGNORED
+  assert.equal(res.replied, 2);
+  assert.equal(repliedPostUrls.some((u) => u.includes('100001')), true);
+  assert.equal(repliedPostUrls.some((u) => u.includes('200002')), true);
+  assert.equal(repliedPostUrls.some((u) => u.includes('300003')), false);
+  assert.equal(repliedPostUrls.some((u) => u.includes('400004')), false);
+  assert.equal(repliedPostUrls.some((u) => u.includes('500005')), false);
+
+  // Also test Real-time path on a manual own post in selected group vs someone else's post
+  const rtManual = await wf.handleRealtimeCommentNotification('a1', {
+    href: 'https://www.facebook.com/groups/2076393319729275/?post_id=600006&comment_id=c-rt-manual&notif_t=group_comment&ref=notif',
+    text: 'Khách 6 đã bình luận về bài viết của bạn trong xe ghép tb-hnoi',
+  });
+  assert.equal(rtManual.replied, 1);
+
   const rtOther = await wf.handleRealtimeCommentNotification('a1', {
-    href: 'https://www.facebook.com/groups/2076393319729275/?post_id=888777666&comment_id=c-other&notif_t=group_comment&ref=notif',
-    text: 'Thông báo đẩy trực tiếp (WebSocket)',
+    href: 'https://www.facebook.com/groups/2076393319729275/?post_id=700007&comment_id=c-rt-other&notif_t=group_comment_follow&ref=notif',
+    text: 'Khách 7 cũng đã bình luận về bài viết của Người Khác',
   });
   assert.equal(rtOther.replied, 0);
-  assert.equal(store.listPosts().length, 1, 'must NOT auto-add untracked posts to db.posts');
-
-  // 2. Notification scan -> MUST reply ONLY to our post (999000111)
-  const scanRes = await wf.runNotificationAndReplyScan({ includeFallback: false });
-  assert.equal(scanRes.replied, 1);
-  assert.equal(repliedPostUrls.length, 1);
-  assert.ok(repliedPostUrls[0].includes('999000111'));
-  assert.equal(store.listPosts().length, 1);
 });
