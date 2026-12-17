@@ -1,4 +1,4 @@
-import { CheckpointError, ProfileLockedError } from '../browser/browser-manager.js';
+import { CheckpointError, ProfileLockedError, ProxyError } from '../browser/browser-manager.js';
 
 export const PRIORITY = Object.freeze({
   REPLY: 100,
@@ -119,13 +119,17 @@ export class AccountQueueManager {
           }
           item.resolve(result);
         } catch (err) {
-          if (err instanceof CheckpointError) {
+          if (err instanceof CheckpointError || err instanceof ProxyError) {
+            const message =
+              err instanceof ProxyError
+                ? `Tài khoản "${acc.name}" gặp sự cố mạng/Proxy (${err.code}): ${err.message}. Đã dừng hàng đợi của nick này để tránh trùng/rò IP.`
+                : `Tài khoản "${acc.name}" gặp sự cố (${err.code}): ${err.message}. Đã dừng hàng đợi của nick này để chờ bạn xử lý thủ công.`;
             this.store.setAccountStatus(accountId, 'NEEDS_ATTENTION', err.message);
             this.store.addLog({
               level: 'error',
               accountId,
               flow: item.kind,
-              message: `Tài khoản "${acc.name}" gặp sự cố (${err.code}): ${err.message}. Đã dừng hàng đợi của nick này để chờ bạn xử lý thủ công.`,
+              message,
             });
             this.clearAccount(accountId);
             item.resolve({ error: err.message, code: err.code });

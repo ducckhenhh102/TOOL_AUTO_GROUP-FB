@@ -6,6 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { BrowserManager, ProxyError } from '../src/browser/browser-manager.js';
 import { Socks5BridgeManager } from '../src/core/network.js';
+import { AccountQueueManager, PRIORITY } from '../src/engine/account-queue.js';
+import { RealtimeWatcher } from '../src/engine/realtime-watcher.js';
+import { WorkflowRunner } from '../src/engine/workflows.js';
 import { Store } from '../src/storage/store.js';
 import { startApp } from '../src/index.js';
 
@@ -804,4 +807,469 @@ test('Concurrency: stale IP check after proxy change, resetAccountNetwork during
   assert.equal(acc3Launches, 0);
   assert.equal(bridgeManager3._bridges.size, 0);
   assert.equal(store.getAccount(acc3.id).network.lastCheckedIp, '');
+});
+
+test('AccountQueueManager isolates ProxyError to affected account, clears its queue, and lets sibling accounts finish', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-queue-proxy-'));
+  const store = new Store(dir);
+  await store.init();
+  store.upsertAccount({ id: 'acc1', name: 'Nick 1', status: 'READY' });
+  store.upsertAccount({ id: 'acc2', name: 'Nick 2', status: 'READY' });
+  store.upsertAccount({ id: 'acc3', name: 'Nick 3', status: 'READY' });
+
+  const queue = new AccountQueueManager({
+    store,
+    browserManager: { isManualLoginActive: () => false },
+  });
+
+  let acc2SecondRan = false;
+  const p1 = queue.enqueue('acc1', { kind: 'post', label: 'p1', run: async () => 'ok-1' });
+  const p2a = queue.enqueue('acc2', {
+    kind: 'post',
+    label: 'p2a',
+    run: async () => {
+      throw new ProxyError('Trùng IP', 'IP_CONFLICT');
+    },
+  });
+  const p2b = queue.enqueue('acc2', {
+    kind: 'bump',
+    priority: PRIORITY.BUMP,
+    label: 'p2b',
+    run: async () => {
+      acc2SecondRan = true;
+      return 'should-not-run';
+    },
+  });
+  const p3 = queue.enqueue('acc3', { kind: 'post', label: 'p3', run: async () => 'ok-3' });
+
+  const [r1, r2a, r2b, r3] = await Promise.all([p1, p2a, p2b, p3]);
+  assert.equal(r1, 'ok-1');
+  assert.equal(r3, 'ok-3');
+  assert.deepEqual(r2a, { error: 'Trùng IP', code: 'IP_CONFLICT' });
+  assert.deepEqual(r2b, { skipped: 'cleared' });
+  assert.equal(acc2SecondRan, false);
+  assert.equal(store.getAccount('acc2').status, 'NEEDS_ATTENTION');
+  assert.equal(store.getAccount('acc2').statusNote, 'Trùng IP');
+  assert.equal(store.getAccount('acc1').status, 'READY');
+  assert.equal(store.getAccount('acc3').status, 'READY');
+  assert.equal(
+    store.listLogs().some((l) => l.accountId === 'acc2' && l.level === 'error' && l.message.includes('IP_CONFLICT')),
+    true
+  );
+});
+
+test('WorkflowRunner.runDailyPostSlot staggers scheduled multi-account starts, skips stagger when manual=true, and aborts mid-stagger on masterPaused', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-wf-stagger-post-'));
+  const store = new Store(dir);
+  await store.init();
+  store.updateSettings({ accountStaggerMinSec: 30, accountStaggerMaxSec: 90 });
+  store.upsertAccount({ id: 'a1', name: 'Nick 1', status: 'READY' });
+  store.upsertAccount({ id: 'a2', name: 'Nick 2', status: 'READY' });
+  store.upsertAccount({ id: 'a3', name: 'Nick 3', status: 'READY' });
+  store.addTemplate({ type: 'post', text: 'Nội dung bài đăng' });
+  store.addGroup({ url: 'https://www.facebook.com/groups/g1', accountId: 'a1', name: 'G1' });
+  store.addGroup({ url: 'https://www.facebook.com/groups/g2', accountId: 'a2', name: 'G2' });
+  store.addGroup({ url: 'https://www.facebook.com/groups/g3', accountId: 'a3', name: 'G3' });
+
+  let totalSleepMs = 0;
+  let sleepCalls = 0;
+  let pauseAfterCalls = Infinity;
+  let nowMs = new Date(2026, 11, 16, 8, 30, 0).getTime();
+  const openEvents = [];
+
+  const browserManager = {
+    isManualLoginActive: () => false,
+    withAccountPage: async (accountId, _opts, fn) => {
+      openEvents.push({ accountId, sleepMsSoFar: totalSleepMs });
+      return fn({ accountId });
+    },
+  };
+  const queue = new AccountQueueManager({ store, browserManager });
+  const adapter = {
+    postDiscussionToGroup: async (_page, groupUrl) => ({
+      status: 'TRACKED',
+      postUrl: `${groupUrl}/posts/1`,
+    }),
+  };
+
+  const wf = new WorkflowRunner({
+    store,
+    browserManager,
+    adapter,
+    queue,
+    sleep: async (ms) => {
+      sleepCalls += 1;
+      totalSleepMs += ms;
+      if (sleepCalls >= pauseAfterCalls) {
+        store.updateSettings({ masterPaused: true });
+      }
+    },
+    rng: () => 0.5,
+    now: () => nowMs,
+  });
+
+  // 1. Scheduled multi-account slot -> cumulative stagger [0, 60s, 120s] (total 180s) before opening 2nd & 3rd pages
+  const resScheduled = await wf.runDailyPostSlot('08:30', { manual: false });
+  assert.equal(resScheduled.posted, 3);
+  assert.equal(openEvents.length, 3);
+  assert.equal(openEvents[0].sleepMsSoFar, 0);
+  assert.ok(openEvents[1].sleepMsSoFar >= 30_000, `expected 2nd account to wait >= 30s, got ${openEvents[1].sleepMsSoFar}`);
+  assert.equal(openEvents[2].sleepMsSoFar, 180_000);
+  assert.equal(totalSleepMs, 180_000);
+
+  // 2. Manual run in 14:00 slot -> 0 stagger
+  nowMs = new Date(2026, 11, 16, 14, 0, 0).getTime();
+  totalSleepMs = 0;
+  sleepCalls = 0;
+  openEvents.length = 0;
+  const resManual = await wf.runDailyPostSlot('14:00', { manual: true });
+  assert.equal(resManual.posted, 3);
+  assert.equal(openEvents.length, 3);
+  assert.equal(totalSleepMs, 0);
+
+  // 3. masterPaused triggered mid-stagger in 19:30 slot -> staggered accounts abort without opening pages
+  nowMs = new Date(2026, 11, 16, 19, 30, 0).getTime();
+  totalSleepMs = 0;
+  sleepCalls = 0;
+  openEvents.length = 0;
+  pauseAfterCalls = 3;
+  const resPaused = await wf.runDailyPostSlot('19:30', { manual: false });
+  assert.equal(resPaused.posted, 1);
+  assert.equal(openEvents.length, 1);
+});
+
+test('WorkflowRunner.runAutoBump staggers scheduled multi-account bumps and skips stagger when manual=true', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-wf-stagger-bump-'));
+  const store = new Store(dir);
+  await store.init();
+  store.updateSettings({ accountStaggerMinSec: 30, accountStaggerMaxSec: 90 });
+
+  const nowMs = new Date(2026, 11, 16, 18, 0, 0).getTime();
+  const h = 3600_000;
+
+  for (const id of ['a1', 'a2', 'a3']) {
+    store.upsertAccount({ id, name: `Nick ${id}`, status: 'READY' });
+    const grp = store.addGroup({ url: `https://www.facebook.com/groups/g-${id}`, accountId: id, name: `G ${id}` });
+    store.addPost({
+      id: `post-${id}`,
+      accountId: id,
+      groupId: grp.id,
+      postUrl: `https://www.facebook.com/groups/g-${id}/posts/1`,
+      status: 'TRACKED',
+      createdAt: nowMs - 14 * h,
+      bumpCount: 0,
+    });
+  }
+  store.addTemplate({ type: 'bump', text: 'Up bài ạ' });
+
+  let totalSleepMs = 0;
+  const openEvents = [];
+  const browserManager = {
+    isManualLoginActive: () => false,
+    withAccountPage: async (accountId, _opts, fn) => {
+      openEvents.push({ accountId, sleepMsSoFar: totalSleepMs });
+      return fn({ accountId });
+    },
+  };
+  const queue = new AccountQueueManager({ store, browserManager });
+  const adapter = {
+    bumpPost: async () => true,
+  };
+
+  const wf = new WorkflowRunner({
+    store,
+    browserManager,
+    adapter,
+    queue,
+    sleep: async (ms) => {
+      totalSleepMs += ms;
+    },
+    rng: () => 0,
+    now: () => nowMs,
+  });
+
+  // Scheduled bump -> cumulative stagger [0, 30s, 60s] (total 90s)
+  const resScheduled = await wf.runAutoBump({ manual: false });
+  assert.equal(resScheduled.bumped, 3);
+  assert.equal(openEvents.length, 3);
+  assert.equal(openEvents[0].sleepMsSoFar, 0);
+  assert.ok(openEvents[1].sleepMsSoFar >= 30_000);
+  assert.equal(openEvents[2].sleepMsSoFar, 90_000);
+  assert.equal(totalSleepMs, 90_000);
+
+  // Add second group + post per account for manual run -> 0 stagger
+  for (const id of ['a1', 'a2', 'a3']) {
+    const grp2 = store.addGroup({ url: `https://www.facebook.com/groups/g2-${id}`, accountId: id, name: `G2 ${id}` });
+    store.addPost({
+      id: `post2-${id}`,
+      accountId: id,
+      groupId: grp2.id,
+      postUrl: `https://www.facebook.com/groups/g2-${id}/posts/1`,
+      status: 'TRACKED',
+      createdAt: nowMs - 2 * h,
+      bumpCount: 0,
+    });
+  }
+  totalSleepMs = 0;
+  openEvents.length = 0;
+  const resManual = await wf.runAutoBump({ manual: true });
+  assert.equal(resManual.bumped, 3);
+  assert.equal(openEvents.length, 3);
+  assert.equal(totalSleepMs, 0);
+});
+
+test('WorkflowRunner.runNotificationAndReplyScan with accountId scans only that account', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-wf-scope-'));
+  const store = new Store(dir);
+  await store.init();
+  store.addTemplate({ type: 'reply', text: 'Inbox ngay ạ' });
+
+  for (const id of ['acc1', 'acc2', 'acc3']) {
+    store.upsertAccount({ id, name: `Nick ${id}`, status: 'READY', fbProfileName: `Nick ${id}` });
+    const grp = store.addGroup({ url: `https://www.facebook.com/groups/g-${id}`, accountId: id, name: `G ${id}` });
+    store.addPost({
+      id: `p-${id}`,
+      accountId: id,
+      groupId: grp.id,
+      groupUrl: grp.url,
+      groupName: grp.name,
+      postUrl: `${grp.url}/posts/555`,
+      status: 'TRACKED',
+      createdAt: Date.now(),
+    });
+  }
+
+  const openedAccountIds = [];
+  const browserManager = {
+    isManualLoginActive: () => false,
+    withAccountPage: async (accountId, _opts, fn) => {
+      openedAccountIds.push(accountId);
+      return fn({ accountId });
+    },
+  };
+  const queue = new AccountQueueManager({ store, browserManager });
+  const adapter = {
+    scanNotifications: async () => ({
+      approvalNotifications: [],
+      commentNotifications: [
+        { href: 'https://www.facebook.com/groups/g-acc1/posts/555?comment_id=c100', text: 'Khách bình luận về bài viết của bạn' },
+      ],
+    }),
+    extractPostComments: async () => [
+      { commentId: 'c100', authorUrl: 'https://www.facebook.com/khach1', authorName: 'Khách 1', text: 'Giá sao?' },
+    ],
+    replyToComment: async () => true,
+  };
+
+  const wf = new WorkflowRunner({
+    store,
+    browserManager,
+    adapter,
+    queue,
+    sleep: async () => {},
+    rng: () => 0,
+  });
+
+  const res = await wf.runNotificationAndReplyScan({ accountId: 'acc1', includeFallback: false });
+  assert.deepEqual(openedAccountIds, ['acc1']);
+  assert.equal(res.replied, 1);
+});
+
+test('RealtimeWatcher._triggerBellCheck scopes runNotificationAndReplyScan to triggering accountId', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-rt-bell-scope-'));
+  const store = new Store(dir);
+  await store.init();
+
+  const scanCalls = [];
+  const watcher = new RealtimeWatcher({
+    store,
+    browserManager: { isPersistentActive: () => false, isManualLoginActive: () => false },
+    workflows: {
+      runNotificationAndReplyScan: async (opts) => {
+        scanCalls.push(opts);
+        return { replied: 0, promoted: 0 };
+      },
+    },
+    sleep: async () => {},
+  });
+
+  const mockPage = {
+    url: () => 'https://www.facebook.com/groups/999',
+    evaluate: async () => [],
+    locator: () => ({ first: () => ({ isVisible: async () => false }) }),
+    keyboard: { press: async () => {} },
+  };
+
+  await watcher._triggerBellCheck('acc-target', mockPage, 'chuông thông báo tăng');
+  assert.deepEqual(scanCalls, [{ accountId: 'acc-target', includeFallback: false }]);
+});
+
+test('RealtimeWatcher staggers multi-account startup, isolates ProxyError in _watchAccount, and keeps siblings running after 15m TTL expiry', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-rt-proxy-iso-'));
+  const store = new Store(dir);
+  await store.init();
+  store.updateSettings({
+    realtimeComments: true,
+    headless: true,
+    activeHoursStart: '00:00',
+    activeHoursEnd: '23:59',
+    ipCheckTtlMinutes: 15,
+  });
+  store.addTemplate({ type: 'reply', text: 'Liên hệ ngay ạ' });
+
+  const acc1 = store.upsertAccount({
+    id: 'acc-1',
+    name: 'Nick 1',
+    status: 'READY',
+    network: { mode: 'proxy', protocol: 'http', host: '10.50.0.1', port: 8080 },
+  });
+  const acc2 = store.upsertAccount({
+    id: 'acc-2',
+    name: 'Nick 2',
+    status: 'READY',
+    network: { mode: 'proxy', protocol: 'http', host: '10.50.0.2', port: 8080 },
+  });
+  const acc3 = store.upsertAccount({
+    id: 'acc-3',
+    name: 'Nick 3',
+    status: 'READY',
+    network: { mode: 'proxy', protocol: 'http', host: '10.50.0.3', port: 8080 },
+  });
+  const grp2 = store.addGroup({ url: 'https://www.facebook.com/groups/g2', accountId: acc2.id, name: 'G2' });
+  store.addPost({
+    id: 'post-acc2',
+    accountId: acc2.id,
+    groupId: grp2.id,
+    groupUrl: grp2.url,
+    groupName: grp2.name,
+    postUrl: `${grp2.url}/posts/777`,
+    status: 'TRACKED',
+    createdAt: 1_000_000,
+  });
+
+  let nowMs = 1_000_000;
+  let acc2Mode = 'dead';
+  const bm = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    now: () => nowMs,
+    checkIpFn: async (netCfg) => {
+      if (netCfg.host === '10.50.0.1') return { ok: true, ip: '203.0.113.1', latencyMs: 5 };
+      if (netCfg.host === '10.50.0.3') return { ok: true, ip: '203.0.113.3', latencyMs: 5 };
+      if (acc2Mode === 'dead') return { ok: false, errorCode: 'PROXY_UNREACHABLE', message: 'Proxy ngắt kết nối' };
+      if (acc2Mode === 'collide') return { ok: true, ip: '203.0.113.1', latencyMs: 5 };
+      return { ok: true, ip: '203.0.113.2', latencyMs: 5 };
+    },
+    launchPersistentContext: async () => {
+      let closed = false;
+      const watcherPage = {
+        setDefaultTimeout: () => {},
+        goto: async () => {},
+        reload: async () => {},
+        waitForSelector: async () => {},
+        url: () => 'https://www.facebook.com/notifications',
+        isClosed: () => closed,
+        on: () => {},
+        waitForTimeout: async () => {},
+        keyboard: { press: async () => {} },
+        locator: () => ({
+          first: () => ({ isVisible: async () => false }),
+          count: async () => 0,
+          innerText: async () => 'Thông báo',
+        }),
+        evaluate: async (fn) => (String(fn).includes('titleCount') ? { toasts: [], bellCount: 0, titleCount: 0 } : []),
+      };
+      return {
+        pages: () => [watcherPage],
+        newPage: async () => ({
+          setDefaultTimeout: () => {},
+          goto: async () => {},
+          close: async () => {},
+        }),
+        on: () => {},
+        close: async () => {
+          closed = true;
+        },
+      };
+    },
+  });
+
+  const queue = new AccountQueueManager({ store, browserManager: bm });
+  const workflows = new WorkflowRunner({
+    store,
+    browserManager: bm,
+    adapter: {},
+    queue,
+    sleep: async () => {},
+    now: () => nowMs,
+  });
+
+  const watcherSleepCalls = [];
+  const watcher = new RealtimeWatcher({
+    store,
+    browserManager: bm,
+    workflows,
+    startupStaggerMs: 2000,
+    sleep: async (ms) => {
+      watcherSleepCalls.push(ms);
+    },
+    now: () => nowMs,
+  });
+
+  try {
+    // 1. acc-2 fails initial launch with ProxyError -> isolated; acc-1 & acc-3 both watch in same tick with 1 stagger sleep
+    await watcher.syncOnce();
+    assert.equal(store.getAccount('acc-2').status, 'NEEDS_ATTENTION');
+    assert.equal(bm.isPersistentActive('acc-2'), false);
+    assert.equal(watcher.isListening('acc-2'), false);
+    assert.equal(watcher.isListening('acc-1'), true);
+    assert.equal(watcher.isListening('acc-3'), true);
+    assert.deepEqual(watcherSleepCalls, [2000, 2000]);
+    assert.equal(
+      store.listLogs().some((l) => l.accountId === 'acc-2' && l.level === 'error' && /Proxy\/IP/i.test(l.message)),
+      true
+    );
+
+    // Subsequent tick with acc-1 & acc-3 already active does not sleep again
+    watcherSleepCalls.length = 0;
+    await watcher.syncOnce();
+    assert.deepEqual(watcherSleepCalls, []);
+
+    // 2. Recover acc-2, launch all 3, then collide acc-2's exit IP after 15m TTL during a long session
+    acc2Mode = 'ok';
+    watcherSleepCalls.length = 0;
+    store.setAccountStatus('acc-2', 'READY', '');
+    await watcher.syncOnce();
+    assert.equal(watcher.isListening('acc-2'), true);
+
+    nowMs += 16 * 60_000;
+    acc2Mode = 'collide';
+
+    // Queue attempts realtime reply for acc-2 + a second queued job -> BrowserManager throws IP_CONFLICT -> isolated
+    const pReply = workflows.handleRealtimeCommentNotification('acc-2', {
+      href: 'https://www.facebook.com/groups/g2/posts/777?comment_id=c999&notif_t=group_comment',
+      text: 'Khách bình luận về bài viết của bạn',
+    });
+    let acc2SecondRan = false;
+    const pQueued = queue.enqueue('acc-2', {
+      kind: 'bump',
+      run: async () => {
+        acc2SecondRan = true;
+      },
+    });
+    await Promise.all([pReply, pQueued]);
+    await watcher.syncOnce();
+
+    assert.equal(acc2SecondRan, false);
+    assert.equal(store.getAccount('acc-2').status, 'NEEDS_ATTENTION');
+    assert.equal(bm.isPersistentActive('acc-2'), false);
+    assert.equal(watcher.isListening('acc-2'), false);
+    assert.equal(store.getAccount('acc-1').status, 'READY');
+    assert.equal(store.getAccount('acc-3').status, 'READY');
+    assert.equal(watcher.isListening('acc-1'), true);
+    assert.equal(watcher.isListening('acc-3'), true);
+  } finally {
+    await watcher.stop();
+    await bm.closeAll();
+  }
 });

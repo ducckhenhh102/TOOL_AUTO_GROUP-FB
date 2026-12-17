@@ -83,12 +83,46 @@ export class WorkflowRunner {
       .filter((a) => a.enabled && a.status !== 'PAUSED' && a.status !== 'NEEDS_ATTENTION' && a.status !== 'NOT_LOGGED_IN');
   }
 
+  _orderAndStaggerAccounts(accounts, settings, manual) {
+    if (manual || accounts.length <= 1) {
+      return accounts.map((acc) => ({ acc, staggerMs: 0 }));
+    }
+    const shuffled = [...accounts];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.min(i, Math.floor(this.rng() * (i + 1)));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    let cumulativeMs = 0;
+    return shuffled.map((acc, idx) => {
+      if (idx > 0) {
+        cumulativeMs += randomBetweenMs(
+          settings.accountStaggerMinSec ?? 30,
+          settings.accountStaggerMaxSec ?? 90,
+          this.rng
+        );
+      }
+      return { acc, staggerMs: cumulativeMs };
+    });
+  }
+
+  async _waitAccountStagger(accountId, flow, staggerMs) {
+    if (staggerMs <= 0) return true;
+    this.store.addLog({
+      level: 'info',
+      accountId,
+      flow,
+      message: `Lệch pha đa tài khoản: chờ ${Math.round(staggerMs / 1000)}s trước khi bắt đầu...`,
+    });
+    return this._interruptibleSleep(accountId, staggerMs);
+  }
+
   async runDailyPostSlot(slot, { manual = false } = {}) {
     const settings = this.store.getSettings();
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
     const effectiveSlot = this._resolveEffectiveSlot(slot, manual, nowMs, settings.dailyPostSlots || []);
     const accounts = this._activeAccounts();
+    const staggeredAccounts = this._orderAndStaggerAccounts(accounts, settings, manual);
     const groups = this.store.listGroups();
     const postTemplates = this.store.listTemplates('post');
     const summary = { posted: 0, pending: 0, skipped: 0 };
@@ -99,7 +133,7 @@ export class WorkflowRunner {
     }
 
     await Promise.all(
-      accounts.map((acc) =>
+      staggeredAccounts.map(({ acc, staggerMs }) =>
         this.queue.enqueue(acc.id, {
           kind: 'post',
           priority: PRIORITY.POST,
@@ -115,6 +149,8 @@ export class WorkflowRunner {
               return !this.store.hasPostedInSlotOrCooldown(acc.id, g.id, g.url, dateKey, effectiveSlot, this.now(), 60);
             });
             if (dueGroups.length === 0) return;
+
+            if (staggerMs > 0 && !(await this._waitAccountStagger(acc.id, 'post', staggerMs))) return;
 
             await this.browserManager.withAccountPage(acc.id, { headless: settings.headless }, async (page) => {
               for (let i = 0; i < dueGroups.length; i++) {
@@ -226,12 +262,15 @@ export class WorkflowRunner {
     return summary;
   }
 
-  async runNotificationAndReplyScan({ manual = false, includeFallback = true } = {}) {
+  async runNotificationAndReplyScan({ manual = false, includeFallback = true, accountId = null } = {}) {
     const settings = this.store.getSettings();
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
     const allAccounts = this.store.listAccounts();
-    const activeAccounts = this._activeAccounts();
+    let activeAccounts = this._activeAccounts();
+    if (accountId) {
+      activeAccounts = activeAccounts.filter((a) => a.id === accountId);
+    }
     const replyTemplates = this.store.listTemplates('reply');
     const summary = { replied: 0, promoted: 0 };
 
@@ -551,6 +590,7 @@ export class WorkflowRunner {
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
     const activeAccounts = this._activeAccounts();
+    const staggeredAccounts = this._orderAndStaggerAccounts(activeAccounts, settings, manual);
     const bumpTemplates = this.store.listTemplates('bump');
     const summary = { bumped: 0 };
 
@@ -562,7 +602,7 @@ export class WorkflowRunner {
     const bumpRules = manual ? { ...settings, bumpIdleHours: 0 } : settings;
 
     await Promise.all(
-      activeAccounts.map((acc) =>
+      staggeredAccounts.map(({ acc, staggerMs }) =>
         this.queue.enqueue(acc.id, {
           kind: 'bump',
           priority: PRIORITY.BUMP,
@@ -586,6 +626,8 @@ export class WorkflowRunner {
               });
               return;
             }
+
+            if (staggerMs > 0 && !(await this._waitAccountStagger(acc.id, 'bump', staggerMs))) return;
 
             await this.browserManager.withAccountPage(acc.id, { headless: settings.headless }, async (page) => {
               for (let i = 0; i < candidates.length; i++) {

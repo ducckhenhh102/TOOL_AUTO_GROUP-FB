@@ -1,6 +1,6 @@
 import { isWithinActiveHours } from '../core/normalize.js';
 import { isOwnPostCommentNotification } from '../core/rules.js';
-import { CheckpointError, ProfileLockedError } from '../browser/browser-manager.js';
+import { CheckpointError, ProfileLockedError, ProxyError } from '../browser/browser-manager.js';
 import { assertAuthenticated } from '../browser/facebook-adapter.js';
 
 function extractCommentIdFromUrl(url) {
@@ -23,6 +23,8 @@ export class RealtimeWatcher {
     workflows,
     homeUrl = 'https://www.facebook.com/notifications',
     pollIntervalMs = 1000,
+    startupStaggerMs = 2000,
+    sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     now = Date.now,
   }) {
     this.store = store;
@@ -30,6 +32,8 @@ export class RealtimeWatcher {
     this.workflows = workflows;
     this.homeUrl = homeUrl;
     this.pollIntervalMs = pollIntervalMs;
+    this.startupStaggerMs = startupStaggerMs;
+    this.sleep = sleep;
     this.now = now;
     this._timer = null;
     this._syncing = false;
@@ -158,7 +162,7 @@ export class RealtimeWatcher {
           flow: 'reply',
           message: `Real-time: Phát hiện ${reason}, đang kiểm tra trang thông báo...`,
         });
-        await this.workflows.runNotificationAndReplyScan({ includeFallback: false });
+        await this.workflows.runNotificationAndReplyScan({ accountId, includeFallback: false });
       }
     } catch {
       // logged by workflow/queue
@@ -267,12 +271,37 @@ export class RealtimeWatcher {
 
       if (!active) return;
 
+      let launchedThisTick = 0;
       for (const accId of eligibleIds) {
+        const wasActive = this.browserManager.isPersistentActive(accId);
+        if (!wasActive && launchedThisTick > 0 && this.startupStaggerMs > 0) {
+          await this.sleep(this.startupStaggerMs);
+        }
         await this._watchAccount(accId, settings);
+        if (!wasActive && this.browserManager.isPersistentActive(accId)) {
+          launchedThisTick += 1;
+        }
       }
     } finally {
       this._syncing = false;
     }
+  }
+
+  async _haltAccountOnError(accountId, reason, logMessage) {
+    await this.browserManager.closePersistentContext(accountId);
+    this._initializedAccounts.delete(accountId);
+    this._lastBellCount.delete(accountId);
+    if (this._wsTriggerTimers.has(accountId)) {
+      clearTimeout(this._wsTriggerTimers.get(accountId));
+      this._wsTriggerTimers.delete(accountId);
+    }
+    this.store.setAccountStatus(accountId, 'NEEDS_ATTENTION', reason);
+    this.store.addLog({
+      level: 'error',
+      accountId,
+      flow: 'reply',
+      message: logMessage,
+    });
   }
 
   async _watchAccount(accountId, settings) {
@@ -311,16 +340,20 @@ export class RealtimeWatcher {
       }
     } catch (err) {
       if (err instanceof ProfileLockedError) return;
-      if (err instanceof CheckpointError) {
-        await this.browserManager.closePersistentContext(accountId);
-        this._initializedAccounts.delete(accountId);
-        this.store.setAccountStatus(accountId, 'NEEDS_ATTENTION', err.message);
-        this.store.addLog({
-          level: 'error',
+      if (err instanceof ProxyError) {
+        await this._haltAccountOnError(
           accountId,
-          flow: 'reply',
-          message: `Real-time dừng do sự cố đăng nhập/checkpoint: ${err.message}`,
-        });
+          err.message,
+          `Real-time dừng do lỗi Proxy/IP (${err.code}): ${err.message}`
+        );
+        return;
+      }
+      if (err instanceof CheckpointError) {
+        await this._haltAccountOnError(
+          accountId,
+          err.message,
+          `Real-time dừng do sự cố đăng nhập/checkpoint: ${err.message}`
+        );
       }
       return;
     }
@@ -331,16 +364,20 @@ export class RealtimeWatcher {
     try {
       await assertAuthenticated(page);
     } catch (err) {
-      if (err instanceof CheckpointError) {
-        await this.browserManager.closePersistentContext(accountId);
-        this._initializedAccounts.delete(accountId);
-        this.store.setAccountStatus(accountId, 'NEEDS_ATTENTION', err.message);
-        this.store.addLog({
-          level: 'error',
+      if (err instanceof ProxyError) {
+        await this._haltAccountOnError(
           accountId,
-          flow: 'reply',
-          message: `Real-time phát hiện checkpoint/đăng xuất: ${err.message}`,
-        });
+          err.message,
+          `Real-time dừng do lỗi Proxy/IP (${err.code}): ${err.message}`
+        );
+        return;
+      }
+      if (err instanceof CheckpointError) {
+        await this._haltAccountOnError(
+          accountId,
+          err.message,
+          `Real-time phát hiện checkpoint/đăng xuất: ${err.message}`
+        );
       }
       return;
     }
