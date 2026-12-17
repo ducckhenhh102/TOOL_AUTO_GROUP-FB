@@ -1,0 +1,639 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { BrowserManager, ProxyError } from '../src/browser/browser-manager.js';
+import { Socks5BridgeManager } from '../src/core/network.js';
+import { Store } from '../src/storage/store.js';
+import { startApp } from '../src/index.js';
+
+function createMockContext({ onClose, onNewPage } = {}) {
+  let closed = false;
+  const closeListeners = [];
+  const watcherPage = {
+    setDefaultTimeout: () => {},
+    goto: async () => {},
+    isClosed: () => closed,
+  };
+  const ctx = {
+    pages: () => [watcherPage],
+    newPage: async () => {
+      if (onNewPage) onNewPage();
+      return {
+        setDefaultTimeout: () => {},
+        goto: async () => {},
+        close: async () => {},
+      };
+    },
+    on: (event, cb) => {
+      if (event === 'close') closeListeners.push(cb);
+    },
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      if (onClose) onClose();
+    },
+    emitCloseForTest: () => {
+      closed = true;
+      for (const cb of closeListeners) cb();
+    },
+    isClosedForTest: () => closed,
+  };
+  return ctx;
+}
+
+async function canConnectTcp(host, port) {
+  return new Promise((resolve) => {
+    const sock = net.createConnection({ host, port });
+    sock.once('connect', () => {
+      sock.destroy();
+      resolve(true);
+    });
+    sock.once('error', () => {
+      sock.destroy();
+      resolve(false);
+    });
+  });
+}
+
+test('3-account isolated launch attaches distinct viewports, exact proxy options, SOCKS5 bridge, and proxy-only WebRTC flags', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-bm-3acc-'));
+  const store = new Store(dir);
+  await store.init();
+
+  const accDirect = store.upsertAccount({
+    id: 'acc-direct',
+    name: 'Direct Nick',
+    status: 'READY',
+    network: { mode: 'direct' },
+  });
+  const accHttp = store.upsertAccount({
+    id: 'acc-http',
+    name: 'HTTP Proxy Nick',
+    status: 'READY',
+    network: {
+      mode: 'proxy',
+      protocol: 'http',
+      host: '10.10.0.2',
+      port: 8080,
+      username: 'httpUser',
+      password: 'httpPass@:1',
+    },
+  });
+  const accSocksAuth = store.upsertAccount({
+    id: 'acc-socks-auth',
+    name: 'SOCKS5 Auth Nick',
+    status: 'READY',
+    network: {
+      mode: 'proxy',
+      protocol: 'socks5',
+      host: '10.10.0.3',
+      port: 1080,
+      username: 'socksUser',
+      password: 'socksPass@:2',
+    },
+  });
+  const accSocksNoAuth = store.upsertAccount({
+    id: 'acc-socks-noauth',
+    name: 'SOCKS5 Open Nick',
+    status: 'READY',
+    network: {
+      mode: 'proxy',
+      protocol: 'socks5',
+      host: '10.10.0.4',
+      port: 1081,
+    },
+  });
+
+  const launchCalls = new Map();
+  const bm = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    checkIpFn: async (netCfg) => {
+      if (netCfg.mode === 'direct') return { ok: true, ip: '198.51.100.1', latencyMs: 5 };
+      if (netCfg.host === '10.10.0.2') return { ok: true, ip: '203.0.113.2', latencyMs: 5 };
+      if (netCfg.host === '10.10.0.3') return { ok: true, ip: '203.0.113.3', latencyMs: 5 };
+      return { ok: true, ip: '203.0.113.4', latencyMs: 5 };
+    },
+    launchPersistentContext: async (profileDir, opts) => {
+      const accountId = path.basename(profileDir);
+      launchCalls.set(accountId, opts);
+      return createMockContext();
+    },
+  });
+
+  try {
+    await bm.withAccountPage(accDirect.id, { headless: true }, async () => {});
+    await bm.withAccountPage(accHttp.id, { headless: true }, async () => {});
+    await bm.ensurePersistentContext(accSocksAuth.id, { headless: true });
+    await bm.withAccountPage(accSocksNoAuth.id, { headless: true }, async () => {});
+
+    const directOpts = launchCalls.get(accDirect.id);
+    const httpOpts = launchCalls.get(accHttp.id);
+    const socksAuthOpts = launchCalls.get(accSocksAuth.id);
+    const socksNoAuthOpts = launchCalls.get(accSocksNoAuth.id);
+
+    // Distinct viewports per account
+    const viewportKeys = new Set(
+      [directOpts, httpOpts, socksAuthOpts, socksNoAuthOpts].map((o) => `${o.viewport.width}x${o.viewport.height}`)
+    );
+    assert.equal(viewportKeys.size, 4);
+    assert.deepEqual(directOpts.viewport, accDirect.viewport);
+    assert.deepEqual(httpOpts.viewport, accHttp.viewport);
+    assert.deepEqual(socksAuthOpts.viewport, accSocksAuth.viewport);
+
+    // Exact proxy options
+    assert.equal(directOpts.proxy, undefined);
+    assert.deepEqual(httpOpts.proxy, {
+      server: 'http://10.10.0.2:8080',
+      username: 'httpUser',
+      password: 'httpPass@:1',
+    });
+    assert.match(socksAuthOpts.proxy.server, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal('username' in socksAuthOpts.proxy, false);
+    assert.equal('password' in socksAuthOpts.proxy, false);
+    assert.deepEqual(socksNoAuthOpts.proxy, { server: 'socks5://10.10.0.4:1081' });
+
+    // Local SOCKS5 bridge is live while persistent context is active
+    const bridgePort = Number(new URL(socksAuthOpts.proxy.server).port);
+    assert.equal(await canConnectTcp('127.0.0.1', bridgePort), true);
+
+    // WebRTC leak protection flags ONLY on proxy accounts
+    const webrtcFlags = [
+      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+      '--enforce-webrtc-ip-permission-check',
+    ];
+    for (const flag of webrtcFlags) {
+      assert.equal(directOpts.args.includes(flag), false);
+      assert.equal(httpOpts.args.includes(flag), true);
+      assert.equal(socksAuthOpts.args.includes(flag), true);
+      assert.equal(socksNoAuthOpts.args.includes(flag), true);
+    }
+
+    // No-store backward compatibility and HTTP proxy without auth
+    let noStoreOpts;
+    const bmNoStore = new BrowserManager({
+      profilesDir: dir,
+      launchPersistentContext: async (_d, opts) => {
+        noStoreOpts = opts;
+        return createMockContext();
+      },
+    });
+    await bmNoStore.withAccountPage('legacy-nostore', { headless: true }, async () => {});
+    assert.deepEqual(noStoreOpts.viewport, { width: 1366, height: 768 });
+    assert.equal(noStoreOpts.proxy, undefined);
+    assert.equal(noStoreOpts.args.includes(webrtcFlags[0]), false);
+
+    await bm.closeAll();
+    assert.equal(await canConnectTcp('127.0.0.1', bridgePort), false);
+  } finally {
+    await bm.closeAll();
+  }
+});
+
+test('Gate 1 fails closed on invalid or dead proxy even when strictIpIsolation is false across all 3 launch paths', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-bm-gate1-'));
+  const store = new Store(dir);
+  await store.init();
+  store.updateSettings({ strictIpIsolation: false });
+
+  const invalidProxyAcc = store.upsertAccount({
+    id: 'acc-invalid',
+    name: 'Invalid Proxy',
+    network: { mode: 'proxy', protocol: 'http', host: '', port: 0 },
+  });
+  const deadProxyAcc = store.upsertAccount({
+    id: 'acc-dead',
+    name: 'Dead Proxy',
+    network: {
+      mode: 'proxy',
+      protocol: 'socks5',
+      host: '10.20.30.40',
+      port: 1080,
+      username: 'user1',
+      password: 'superSecretPassword123',
+    },
+  });
+
+  let launchCount = 0;
+  let checkCalls = 0;
+  const bm = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    checkIpFn: async () => {
+      checkCalls += 1;
+      await new Promise((r) => setTimeout(r, 20));
+      return {
+        ok: false,
+        errorCode: 'PROXY_AUTH_FAILED',
+        message: 'Xác thực proxy thất bại (leaked? superSecretPassword123)',
+      };
+    },
+    launchPersistentContext: async () => {
+      launchCount += 1;
+      return createMockContext();
+    },
+  });
+
+  try {
+    // Invalid proxy blocked on all 3 paths without launching Chrome
+    await assert.rejects(
+      () => bm.ensurePersistentContext(invalidProxyAcc.id, { headless: true }),
+      (err) => err instanceof ProxyError && err.code === 'INVALID_PROXY'
+    );
+    await assert.rejects(
+      () => bm.withAccountPage(invalidProxyAcc.id, { headless: true }, async () => {}),
+      (err) => err instanceof ProxyError && err.code === 'INVALID_PROXY'
+    );
+    await assert.rejects(
+      () => bm.openManualLogin(invalidProxyAcc.id),
+      (err) => err instanceof ProxyError && err.code === 'INVALID_PROXY'
+    );
+    assert.equal(bm.isManualLoginActive(invalidProxyAcc.id), false);
+
+    // Dead proxy blocked fail-closed even with strictIpIsolation=false across all 3 paths
+    await assert.rejects(
+      () => bm.ensurePersistentContext(deadProxyAcc.id, { headless: true }),
+      (err) =>
+        err instanceof ProxyError &&
+        err.code === 'PROXY_ERROR' &&
+        !err.message.includes('superSecretPassword123')
+    );
+    await assert.rejects(
+      () => bm.withAccountPage(deadProxyAcc.id, { headless: true }, async () => {}),
+      (err) =>
+        err instanceof ProxyError &&
+        err.code === 'PROXY_ERROR' &&
+        !err.message.includes('superSecretPassword123')
+    );
+    await assert.rejects(
+      () => bm.openManualLogin(deadProxyAcc.id),
+      (err) =>
+        err instanceof ProxyError &&
+        err.code === 'PROXY_ERROR' &&
+        !err.message.includes('superSecretPassword123')
+    );
+    assert.equal(bm.isManualLoginActive(deadProxyAcc.id), false);
+    assert.equal(launchCount, 0);
+
+    // Password must not leak into stored error or client snapshot
+    const savedDead = store.getAccount(deadProxyAcc.id);
+    assert.equal(savedDead.network.lastCheckOk, false);
+    assert.equal(savedDead.network.lastCheckError.includes('superSecretPassword123'), false);
+
+    // Concurrent _verifyAccountNetwork calls share 1 in-flight IP check promise
+    const callsBefore = checkCalls;
+    const [r1, r2] = await Promise.allSettled([
+      bm._verifyAccountNetwork(deadProxyAcc.id, { forceCheck: true }),
+      bm._verifyAccountNetwork(deadProxyAcc.id, { forceCheck: true }),
+    ]);
+    assert.equal(r1.status, 'rejected');
+    assert.equal(r2.status, 'rejected');
+    assert.equal(checkCalls - callsBefore, 1);
+  } finally {
+    await bm.closeAll();
+  }
+});
+
+test('Gate 2 enforces DUPLICATE_DIRECT (including legacy db.json), DUPLICATE_PROXY, DUPLICATE_EXIT_IP, role swap, relaxation, and direct IP-check warning tolerance', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-bm-gate2-'));
+  // Seed legacy db.json with 2 accounts missing network/viewport -> both default to direct
+  await fs.writeFile(
+    path.join(dir, 'db.json'),
+    JSON.stringify({
+      accounts: [
+        { id: 'leg-1', name: 'Legacy 1', status: 'READY', enabled: true },
+        { id: 'leg-2', name: 'Legacy 2', status: 'READY', enabled: true },
+      ],
+    }),
+    'utf8'
+  );
+
+  const store = new Store(dir);
+  await store.init();
+
+  let launchCount = 0;
+  let directIpMode = 'ok';
+  const bm = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    checkIpFn: async (netCfg) => {
+      if (netCfg.mode === 'direct') {
+        if (directIpMode === 'fail') {
+          return { ok: false, errorCode: 'IP_CHECK_FAILED', message: 'ipify timeout' };
+        }
+        return { ok: true, ip: '198.51.100.50', latencyMs: 10 };
+      }
+      if (netCfg.host === 'proxy-colliding.local') {
+        return { ok: true, ip: '198.51.100.50', latencyMs: 10 };
+      }
+      return { ok: true, ip: '203.0.113.88', latencyMs: 10 };
+    },
+    launchPersistentContext: async () => {
+      launchCount += 1;
+      return createMockContext();
+    },
+  });
+
+  try {
+    // 1. Legacy db.json with 2 direct accounts -> blocked with IP_CONFLICT when strictIpIsolation=true
+    await assert.rejects(
+      () => bm.withAccountPage('leg-1', { headless: true }, async () => {}),
+      (err) => err instanceof ProxyError && err.code === 'IP_CONFLICT'
+    );
+    assert.equal(launchCount, 0);
+
+    // 2. Role swap partial state: leg-2 moved to proxy using same proxy as another account -> DUPLICATE_PROXY
+    const proxyA = store.upsertAccount({
+      id: 'proxy-a',
+      name: 'Proxy A',
+      network: { mode: 'proxy', protocol: 'http', host: 'proxy1.local', port: 8080 },
+    });
+    store.updateAccountNetwork('leg-2', { mode: 'proxy', protocol: 'http', host: 'PROXY1.local', port: 8080 });
+    await assert.rejects(
+      () => bm.ensurePersistentContext('leg-2', { headless: true }),
+      (err) => err instanceof ProxyError && err.code === 'IP_CONFLICT'
+    );
+    assert.equal(launchCount, 0);
+
+    // 3. Complete role swap: leg-2 gets unique proxy, leg-1 stays direct -> both launch
+    store.updateAccountNetwork('leg-2', { mode: 'proxy', protocol: 'http', host: 'proxy2.local', port: 8080 });
+    await bm.withAccountPage('leg-1', { headless: true }, async () => {});
+    await bm.withAccountPage('leg-2', { headless: true }, async () => {});
+    assert.equal(launchCount, 2);
+
+    // 4. DUPLICATE_EXIT_IP: proxy-a resolves to same exit IP as leg-1 (direct) -> blocked
+    store.updateAccountNetwork(proxyA.id, { mode: 'proxy', protocol: 'http', host: 'proxy-colliding.local', port: 8080 });
+    await assert.rejects(
+      () => bm.openManualLogin(proxyA.id),
+      (err) => err instanceof ProxyError && err.code === 'IP_CONFLICT'
+    );
+    assert.equal(launchCount, 2);
+
+    // 5. Direct account when checkIpFn fails: logs warn, preserves previous IP, still launches!
+    store.updateAccountNetwork(proxyA.id, { mode: 'proxy', protocol: 'http', host: 'proxy-unique.local', port: 8080 });
+    store.updateAccountIpCheck('leg-1', { ok: true, ip: '198.51.100.50', checkedAt: Date.now() - 20 * 60_000 });
+    directIpMode = 'fail';
+    await bm.withAccountPage('leg-1', { headless: true }, async () => {});
+    assert.equal(launchCount, 3);
+    assert.equal(store.getAccount('leg-1').network.lastCheckedIp, '198.51.100.50');
+    assert.equal(
+      store.listLogs().some((l) => l.accountId === 'leg-1' && l.level === 'warn'),
+      true
+    );
+
+    // 6. Strict isolation disabled -> allows 2 direct accounts to launch without IP_CONFLICT
+    store.updateSettings({ strictIpIsolation: false });
+    store.updateAccountNetwork('leg-2', { mode: 'direct' });
+    await bm.withAccountPage('leg-2', { headless: true }, async () => {});
+    assert.equal(launchCount, 4);
+  } finally {
+    await bm.closeAll();
+  }
+});
+
+test('Mid-day TTL expiry during persistent context reuse tears down persistent context and bridge without falling back to host IP', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-bm-ttl-'));
+  const store = new Store(dir);
+  await store.init();
+
+  let nowMs = 1_000_000;
+  let proxyHealth = 'ok';
+  let proxyExitIp = '203.0.113.10';
+  let checkIpCalls = 0;
+  let launchCount = 0;
+  let newPageCount = 0;
+  let contextCloseCount = 0;
+
+  const acc = store.upsertAccount({
+    id: 'acc-watch',
+    name: 'Watcher Proxy',
+    status: 'READY',
+    network: {
+      mode: 'proxy',
+      protocol: 'socks5',
+      host: '10.99.0.1',
+      port: 1080,
+      username: 'watchUser',
+      password: 'watchPass999',
+    },
+  });
+
+  const sibling = store.upsertAccount({
+    id: 'acc-sibling',
+    name: 'Sibling Proxy',
+    status: 'READY',
+    network: {
+      mode: 'proxy',
+      protocol: 'http',
+      host: '10.99.0.2',
+      port: 8080,
+    },
+  });
+  store.updateAccountIpCheck(sibling.id, { ok: true, ip: '203.0.113.99', checkedAt: nowMs });
+
+  let lastBridgePort = 0;
+  const bm = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    now: () => nowMs,
+    checkIpFn: async () => {
+      checkIpCalls += 1;
+      if (proxyHealth === 'dead') {
+        return { ok: false, errorCode: 'PROXY_UNREACHABLE', message: 'Proxy ngắt kết nối giữa chừng' };
+      }
+      return { ok: true, ip: proxyExitIp, latencyMs: 5 };
+    },
+    launchPersistentContext: async (_dir, opts) => {
+      launchCount += 1;
+      lastBridgePort = Number(new URL(opts.proxy.server).port);
+      return createMockContext({
+        onClose: () => {
+          contextCloseCount += 1;
+        },
+        onNewPage: () => {
+          newPageCount += 1;
+        },
+      });
+    },
+  });
+
+  try {
+    // T=0: start persistent watcher context
+    await bm.ensurePersistentContext(acc.id, { headless: true });
+    assert.equal(launchCount, 1);
+    assert.equal(checkIpCalls, 1);
+    assert.equal(await canConnectTcp('127.0.0.1', lastBridgePort), true);
+
+    // T+10m (<15m TTL): ensurePersistentContext fast path does not re-check; withAccountPage reuses without new check
+    nowMs += 10 * 60_000;
+    await bm.ensurePersistentContext(acc.id, { headless: true });
+    assert.equal(checkIpCalls, 1);
+    await bm.withAccountPage(acc.id, { headless: true }, async () => {});
+    assert.equal(checkIpCalls, 1);
+    assert.equal(newPageCount, 1);
+    assert.equal(launchCount, 1);
+
+    // T+16m (>=15m TTL): proxy dies -> withAccountPage tears down persistent context & bridge, throws PROXY_ERROR, no fallback
+    nowMs += 6 * 60_000;
+    proxyHealth = 'dead';
+    await assert.rejects(
+      () => bm.withAccountPage(acc.id, { headless: true }, async () => {}),
+      (err) => err instanceof ProxyError && err.code === 'PROXY_ERROR'
+    );
+    assert.equal(checkIpCalls, 2);
+    assert.equal(newPageCount, 1);
+    assert.equal(launchCount, 1);
+    assert.equal(contextCloseCount, 1);
+    assert.equal(bm.isPersistentActive(acc.id), false);
+    assert.equal(await canConnectTcp('127.0.0.1', lastBridgePort), false);
+
+    // Recover proxy, re-open persistent context, then collide exit IP on next TTL expiry -> IP_CONFLICT teardown
+    proxyHealth = 'ok';
+    proxyExitIp = '203.0.113.10';
+    await bm.ensurePersistentContext(acc.id, { headless: true });
+    assert.equal(launchCount, 2);
+    assert.equal(await canConnectTcp('127.0.0.1', lastBridgePort), true);
+
+    nowMs += 16 * 60_000;
+    proxyExitIp = '203.0.113.99'; // matches sibling's exit IP
+    await assert.rejects(
+      () => bm.withAccountPage(acc.id, { headless: true }, async () => {}),
+      (err) => err instanceof ProxyError && err.code === 'IP_CONFLICT'
+    );
+    assert.equal(newPageCount, 1);
+    assert.equal(launchCount, 2);
+    assert.equal(contextCloseCount, 2);
+    assert.equal(bm.isPersistentActive(acc.id), false);
+    assert.equal(await canConnectTcp('127.0.0.1', lastBridgePort), false);
+  } finally {
+    await bm.closeAll();
+  }
+});
+
+test('resetAccountNetwork and natural context close tear down contexts and SOCKS5 bridges; startApp passes store to BrowserManager', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-bm-reset-'));
+  const store = new Store(dir);
+  await store.init();
+
+  const acc = store.upsertAccount({
+    id: 'acc-reset',
+    name: 'Reset Nick',
+    status: 'READY',
+    network: {
+      mode: 'proxy',
+      protocol: 'socks5',
+      host: '10.88.0.1',
+      port: 1080,
+      username: 'u',
+      password: 'p',
+    },
+  });
+
+  const bridgeManager = new Socks5BridgeManager();
+  const closeBridgeCalls = [];
+  const origCloseBridge = bridgeManager.closeBridge.bind(bridgeManager);
+  bridgeManager.closeBridge = async (id) => {
+    closeBridgeCalls.push(id);
+    return origCloseBridge(id);
+  };
+
+  const createdContexts = [];
+  const bm = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    bridgeManager,
+    checkIpFn: async () => ({ ok: true, ip: '203.0.113.77', latencyMs: 5 }),
+    launchPersistentContext: async () => {
+      const ctx = createMockContext();
+      createdContexts.push(ctx);
+      return ctx;
+    },
+  });
+
+  try {
+    // Persistent context + bridge -> resetAccountNetwork closes both
+    await bm.ensurePersistentContext(acc.id, { headless: true });
+    assert.equal(bm.isPersistentActive(acc.id), true);
+    await bm.resetAccountNetwork(acc.id);
+    assert.equal(bm.isPersistentActive(acc.id), false);
+    assert.equal(createdContexts[0].isClosedForTest(), true);
+    assert.equal(closeBridgeCalls.includes(acc.id), true);
+
+    // Manual login context + bridge -> resetAccountNetwork closes both
+    await bm.openManualLogin(acc.id);
+    assert.equal(bm.isManualLoginActive(acc.id), true);
+    await bm.resetAccountNetwork(acc.id);
+    assert.equal(bm.isManualLoginActive(acc.id), false);
+    assert.equal(createdContexts[1].isClosedForTest(), true);
+
+    // Natural manual close event also closes bridge when idle
+    closeBridgeCalls.length = 0;
+    await bm.openManualLogin(acc.id);
+    createdContexts[2].emitCloseForTest();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(bm.isManualLoginActive(acc.id), false);
+    assert.equal(closeBridgeCalls.includes(acc.id), true);
+
+    // HTTP proxy without credentials omits username/password from Playwright proxy option
+    const httpNoAuthAcc = store.upsertAccount({
+      id: 'acc-http-noauth',
+      name: 'HTTP Open',
+      network: { mode: 'proxy', protocol: 'http', host: '10.88.0.2', port: 3128 },
+    });
+    const proxyOpt = await bm._resolvePlaywrightProxy(httpNoAuthAcc.id, httpNoAuthAcc.network);
+    assert.deepEqual(proxyOpt, { server: 'http://10.88.0.2:3128' });
+    assert.equal('username' in proxyOpt, false);
+    assert.equal('password' in proxyOpt, false);
+
+    // Cancelling openManualLogin mid-launch via resetAccountNetwork closes newly launched context & bridge
+    const raceAcc = store.upsertAccount({
+      id: 'acc-race',
+      name: 'Race Nick',
+      network: {
+        mode: 'proxy',
+        protocol: 'socks5',
+        host: '10.88.0.3',
+        port: 1080,
+        username: 'u',
+        password: 'p',
+      },
+    });
+    let releaseIpGate;
+    const gate = new Promise((r) => (releaseIpGate = r));
+    let launchedRaceCtx = null;
+    const bmRace = new BrowserManager({
+      profilesDir: store.profilesDir,
+      store,
+      checkIpFn: async () => {
+        await gate;
+        return { ok: true, ip: '203.0.113.78', latencyMs: 5 };
+      },
+      launchPersistentContext: async () => {
+        launchedRaceCtx = createMockContext();
+        return launchedRaceCtx;
+      },
+    });
+    const manualPromise = bmRace.openManualLogin(raceAcc.id);
+    await new Promise((r) => setTimeout(r, 10));
+    await bmRace.resetAccountNetwork(raceAcc.id);
+    releaseIpGate();
+    await assert.rejects(() => manualPromise, (err) => err instanceof ProxyError);
+    assert.equal(bmRace.isManualLoginActive(raceAcc.id), false);
+    assert.equal(launchedRaceCtx, null);
+    await bmRace.closeAll();
+
+    // startApp wires store into BrowserManager
+    const appDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-app-store-'));
+    const app = await startApp({ dataDir: appDir, port: 0, enableScheduler: false });
+    try {
+      assert.equal(app.browserManager.store, app.store);
+    } finally {
+      await app.shutdown();
+    }
+  } finally {
+    await bm.closeAll();
+  }
+});

@@ -20,7 +20,7 @@ export async function startApp({
   const store = new Store(dataDir);
   await store.init();
 
-  const browserManager = new BrowserManager({ profilesDir: store.profilesDir });
+  const browserManager = new BrowserManager({ profilesDir: store.profilesDir, store });
   const adapter = new FacebookAdapter(browserManager);
   const queue = new AccountQueueManager({ store, browserManager });
   const workflows = new WorkflowRunner({ store, browserManager, adapter, queue });
