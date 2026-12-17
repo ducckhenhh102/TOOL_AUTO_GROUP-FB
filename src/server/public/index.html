@@ -402,9 +402,60 @@
             </div>
             <div class="preset-bar">
               <span class="muted">Gợi ý nhanh:</span>
-              <button type="button" class="chip-btn" id="preset-safe">🛡️ An toàn cao</button>
-              <button type="button" class="chip-btn" id="preset-balanced">⚖️ Cân bằng</button>
-              <button type="button" class="chip-btn" id="preset-fast">⚡ Chạy thử nhanh</button>
+              <div class="preset-wrap">
+                <button type="button" class="chip-btn" id="preset-safe" aria-describedby="tip-preset-safe">🛡️ An toàn cao</button>
+                <div class="preset-tooltip" id="tip-preset-safe" role="tooltip">
+                  <div class="preset-tip-head">
+                    <strong>🛡️ An toàn cao</strong>
+                    <span class="badge badge-ready">Chống quét tối đa</span>
+                  </div>
+                  <p class="preset-tip-desc">Nhịp đăng chậm và giãn cách rộng như người thật. Phù hợp nick mới hoặc nick chính giá trị cao.</p>
+                  <ul class="preset-tip-list">
+                    <li><span>Khung giờ đăng</span><b>2 lần/ngày (08:30, 19:30)</b></li>
+                    <li><span>Lệch giờ ngẫu nhiên</span><b>±12 phút</b></li>
+                    <li><span>Nghỉ giữa 2 nhóm</span><b>120 – 260 giây</b></li>
+                    <li><span>Nghỉ giữa 2 bình luận</span><b>20 – 50 giây</b></li>
+                    <li><span>Lệch pha giữa các nick</span><b>45 – 120 giây</b></li>
+                    <li><span>Giới hạn đăng/ngày</span><b>30 bài/nick • Khóa IP</b></li>
+                  </ul>
+                </div>
+              </div>
+
+              <div class="preset-wrap">
+                <button type="button" class="chip-btn" id="preset-balanced" aria-describedby="tip-preset-balanced">⚖️ Cân bằng</button>
+                <div class="preset-tooltip" id="tip-preset-balanced" role="tooltip">
+                  <div class="preset-tip-head">
+                    <strong>⚖️ Cân bằng</strong>
+                    <span class="badge badge-running">Khuyên dùng</span>
+                  </div>
+                  <p class="preset-tip-desc">Cân đối giữa tần suất phủ bài và độ an toàn. Phù hợp chạy hằng ngày 1–3 nick trên 10–15 nhóm.</p>
+                  <ul class="preset-tip-list">
+                    <li><span>Khung giờ đăng</span><b>3 lần/ngày (08:30, 14:00, 19:30)</b></li>
+                    <li><span>Lệch giờ ngẫu nhiên</span><b>±10 phút</b></li>
+                    <li><span>Nghỉ giữa 2 nhóm</span><b>90 – 240 giây</b></li>
+                    <li><span>Nghỉ giữa 2 bình luận</span><b>15 – 45 giây</b></li>
+                    <li><span>Lệch pha giữa các nick</span><b>30 – 90 giây</b></li>
+                    <li><span>Giới hạn đăng/ngày</span><b>45 bài/nick • Khóa IP</b></li>
+                  </ul>
+                </div>
+              </div>
+
+              <div class="preset-wrap">
+                <button type="button" class="chip-btn" id="preset-fast" aria-describedby="tip-preset-fast">⚡ Chạy thử nhanh</button>
+                <div class="preset-tooltip" id="tip-preset-fast" role="tooltip">
+                  <div class="preset-tip-head">
+                    <strong>⚡ Chạy thử nhanh</strong>
+                    <span class="badge badge-warn">Chỉ để test</span>
+                  </div>
+                  <p class="preset-tip-desc">Rút ngắn thời gian chờ để kiểm tra tool chạy nhanh. Khi chạy thật nên đổi lại <b>An toàn cao</b> hoặc <b>Cân bằng</b>.</p>
+                  <ul class="preset-tip-list">
+                    <li><span>Lệch giờ ngẫu nhiên</span><b>±2 phút</b></li>
+                    <li><span>Nghỉ giữa 2 nhóm</span><b>30 – 60 giây</b></li>
+                    <li><span>Nghỉ giữa 2 bình luận</span><b>10 – 20 giây</b></li>
+                    <li><span>Lệch pha giữa các nick</span><b>5 – 15 giây</b></li>
+                  </ul>
+                </div>
+              </div>
             </div>
           </header>
 
