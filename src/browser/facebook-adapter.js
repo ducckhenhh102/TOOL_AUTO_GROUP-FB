@@ -604,32 +604,6 @@ export class FacebookAdapter {
   }
 
   async scanJoinedGroups(page, baseUrl = 'https://www.facebook.com') {
-    await page.goto(`${baseUrl}/groups/joins/`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(800);
-    await assertAuthenticated(page);
-
-    if (!isLocalFixture(page)) {
-      await humanPause(page, 1200, 2200);
-      let prevCount = 0;
-      for (let i = 0; i < 8; i++) {
-        await page.evaluate(() => window.scrollBy(0, 900)).catch(() => {});
-        await humanPause(page, 900, 1600);
-        const curCount = await page.locator('a[href*="/groups/"]').count().catch(() => 0);
-        if (i >= 2 && curCount === prevCount) break;
-        prevCount = curCount;
-      }
-    }
-
-    const rawItems = await page.evaluate(() => {
-      const root = document.querySelector('[role="main"]') || document.body;
-      const links = Array.from(root.querySelectorAll('a[href*="/groups/"]'));
-      return links.map((a) => {
-        const rawHref = a.getAttribute('href') || '';
-        const text = (a.innerText || a.getAttribute('aria-label') || '').trim();
-        return { rawHref, text };
-      });
-    });
-
     const RESERVED_SLUGS = new Set([
       'feed',
       'discover',
@@ -639,24 +613,37 @@ export class FacebookAdapter {
       'search',
       'categories',
       'your_groups',
+      'settings',
+      'manage',
+      'pending',
+      'member_requests',
+      'admin_assist',
     ]);
-    const GENERIC_LABELS = /^(xem nhóm|view group|truy cập nhóm|visit group|đã tham gia|joined|mở nhóm)$/i;
+    const GENERIC_LABELS =
+      /^(xem nhóm|view group|truy cập nhóm|visit group|đã tham gia|joined|mở nhóm|rời khỏi nhóm|leave group|ghim nhóm|pin group|bỏ ghim|unpin|xem tất cả|see all|xem thêm|see more|tùy chọn khác|more)$/i;
+    const META_LINE =
+      /^(nhóm công khai|nhóm riêng tư|public group|private group|\d[\d.,\skm]*\s*(thành viên|members?)|hoạt động gần nhất|lần hoạt động gần nhất|last active)/i;
 
     const map = new Map();
-    for (const item of rawItems) {
-      let href = item.rawHref;
+
+    const addCandidate = (rawHref, rawText) => {
+      let href = String(rawHref || '').trim();
+      if (!href) return;
       if (href.startsWith('/')) href = `https://www.facebook.com${href}`;
       const canonical = normalizeGroupUrl(href);
-      if (!canonical) continue;
+      if (!canonical) return;
       const slug = canonical.split('/groups/')[1]?.toLowerCase() || '';
-      if (!slug || RESERVED_SLUGS.has(slug)) continue;
+      if (!slug || RESERVED_SLUGS.has(slug)) return;
 
-      const rawFirstLine = item.text
+      const rawFirstLine = String(rawText || '')
         .split(/\r?\n/)
         .map((s) => s.trim())
-        .find((s) => s && !GENERIC_LABELS.test(s));
+        .find((s) => s && !GENERIC_LABELS.test(s) && !META_LINE.test(s));
       const firstLine = rawFirstLine
-        ? rawFirstLine.replace(/\s*(hoạt động gần nhất|lần hoạt động gần nhất|last active).*$/i, '').trim()
+        ? rawFirstLine
+            .replace(/\s*(hoạt động gần nhất|lần hoạt động gần nhất|last active).*$/i, '')
+            .replace(/\s*•\s*(nhóm công khai|nhóm riêng tư|public group|private group).*$/i, '')
+            .trim()
         : '';
 
       if (!map.has(canonical)) {
@@ -667,8 +654,264 @@ export class FacebookAdapter {
           existing.name = firstLine;
         }
       }
-    }
+    };
 
-    return Array.from(map.values());
+    const collectFromJsonNode = (node, depth = 0, seen = new WeakSet()) => {
+      if (!node || typeof node !== 'object' || depth > 14) return;
+      if (seen.has(node)) return;
+      seen.add(node);
+
+      if (Array.isArray(node)) {
+        for (const el of node) collectFromJsonNode(el, depth + 1, seen);
+        return;
+      }
+
+      const typename = node.__typename;
+      const joinState = typeof node.viewer_join_state === 'string' ? node.viewer_join_state.toUpperCase() : '';
+      const isExplicitNonMember = Boolean(joinState) && !['MEMBER', 'ADMIN', 'MODERATOR'].includes(joinState);
+
+      if (!isExplicitNonMember && (typename === 'Group' || (typeof node.url === 'string' && /\/groups\/[^/?#]+/i.test(node.url) && typeof node.name === 'string'))) {
+        const urlCandidate =
+          typeof node.url === 'string' && /\/groups\//i.test(node.url)
+            ? node.url
+            : node.id && /^\d+$/.test(String(node.id))
+              ? `/groups/${node.id}/`
+              : '';
+        if (urlCandidate) {
+          addCandidate(urlCandidate, typeof node.name === 'string' ? node.name : '');
+        }
+      }
+
+      for (const val of Object.values(node)) {
+        if (val && typeof val === 'object') {
+          collectFromJsonNode(val, depth + 1, seen);
+        }
+      }
+    };
+
+    const pendingNetworkParses = new Set();
+    const onResponse = (response) => {
+      const url = response.url();
+      if (!url.includes('/api/graphql') && !url.includes('/groups/joins')) return;
+      const p = (async () => {
+        try {
+          const text = await response.text();
+          if (!text || (!text.includes('groups/') && !text.includes('"Group"'))) return;
+          const cleaned = text.replace(/^for\s*\(;;\);\s*/, '');
+          for (const line of cleaned.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) continue;
+            try {
+              const parsed = JSON.parse(trimmed);
+              collectFromJsonNode(parsed);
+            } catch {
+              // ignore partial/non-JSON line
+            }
+          }
+        } catch {
+          // ignore closed/aborted response
+        }
+      })();
+      pendingNetworkParses.add(p);
+      p.finally(() => pendingNetworkParses.delete(p));
+    };
+
+    page.on('response', onResponse);
+
+    try {
+      await page.goto(`${baseUrl}/groups/joins/`, { waitUntil: 'domcontentloaded' });
+      const local = isLocalFixture(page);
+      await page.waitForTimeout(local ? 120 : 1400);
+      await assertAuthenticated(page);
+
+      const collectDom = async () => {
+        const rawItems = await page
+          .evaluate(() => {
+            const roots = [];
+            const mainEl = document.querySelector('[role="main"]');
+            if (mainEl) roots.push(mainEl);
+            const navEls = Array.from(document.querySelectorAll('[role="navigation"]'));
+            for (const nav of navEls) {
+              if (!roots.includes(nav)) roots.push(nav);
+            }
+            if (roots.length === 0) roots.push(document.body);
+
+            const out = [];
+            for (const root of roots) {
+              const links = Array.from(root.querySelectorAll('a[href*="/groups/"]'));
+              for (const a of links) {
+                const rawHref = a.getAttribute('href') || '';
+                let text = (a.innerText || a.getAttribute('aria-label') || a.getAttribute('title') || '').trim();
+                if (!text) {
+                  const card = a.closest('[role="listitem"]') || a.parentElement;
+                  if (card) {
+                    const heading = card.querySelector('h1, h2, h3, h4, strong, span[dir="auto"]');
+                    if (heading) text = (heading.innerText || '').trim();
+                  }
+                }
+                out.push({ rawHref, text });
+              }
+            }
+            return out;
+          })
+          .catch(() => []);
+
+        for (const item of rawItems) {
+          addCandidate(item.rawHref, item.text);
+        }
+      };
+
+      const expandSeeMoreButtons = async () => {
+        await page
+          .evaluate(() => {
+            const pattern = /^(xem thêm|see more|hiển thị thêm|show more)(\s*\(\d+\))?$/i;
+            const roots = [document.querySelector('[role="main"]'), ...document.querySelectorAll('[role="navigation"]')].filter(Boolean);
+            let clicked = 0;
+            for (const root of roots) {
+              const btns = root.querySelectorAll('button, [role="button"]');
+              for (const btn of btns) {
+                if (clicked >= 4) break;
+                if (btn.getAttribute('data-fb-auto-expanded') === '1') continue;
+                const label = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+                if (!pattern.test(label)) continue;
+                const rect = btn.getBoundingClientRect();
+                if (rect.width === 0 || rect.height === 0) continue;
+                btn.setAttribute('data-fb-auto-expanded', '1');
+                btn.click();
+                clicked += 1;
+              }
+            }
+          })
+          .catch(() => {});
+      };
+
+      const getExpectedTotal = async () => {
+        return page
+          .evaluate(() => {
+            const mainEl = document.querySelector('[role="main"]') || document.body;
+            const text = mainEl.innerText || '';
+            let total = 0;
+            const joinedMatch = text.match(/(?:tất cả nhóm bạn đã tham gia|all groups you['’]ve joined)\s*\((\d+)\)/i);
+            if (joinedMatch) total += Number(joinedMatch[1]) || 0;
+            const managedMatch = text.match(/(?:nhóm bạn quản lý|groups you manage)\s*\((\d+)\)/i);
+            if (managedMatch) total += Number(managedMatch[1]) || 0;
+            return total;
+          })
+          .catch(() => 0);
+      };
+
+      const scrollAllContainers = async (jiggle = false) => {
+        if (jiggle) {
+          await page
+            .evaluate(() => {
+              const isScrollable = (el) => {
+                if (!el || el === document.body || el === document.documentElement) return false;
+                const style = getComputedStyle(el);
+                const oy = style.overflowY;
+                return (oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight + 30;
+              };
+              window.scrollBy(0, -450);
+              const roots = [document.querySelector('[role="main"]'), ...document.querySelectorAll('[role="navigation"]')].filter(Boolean);
+              for (const root of roots) {
+                if (isScrollable(root)) root.scrollTop = Math.max(0, root.scrollTop - 350);
+                for (const child of root.querySelectorAll('*')) {
+                  if (isScrollable(child)) child.scrollTop = Math.max(0, child.scrollTop - 350);
+                }
+              }
+            })
+            .catch(() => {});
+          await page.waitForTimeout(local ? 40 : 280);
+        }
+
+        return page
+          .evaluate(() => {
+            const isScrollable = (el) => {
+              if (!el || el === document.body || el === document.documentElement) return false;
+              const style = getComputedStyle(el);
+              const oy = style.overflowY;
+              return (oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight + 30;
+            };
+
+            const containers = [];
+            const roots = [document.querySelector('[role="main"]'), ...document.querySelectorAll('[role="navigation"]')].filter(Boolean);
+            for (const root of roots) {
+              if (isScrollable(root)) containers.push(root);
+              for (const child of root.querySelectorAll('*')) {
+                if (isScrollable(child)) containers.push(child);
+              }
+            }
+
+            window.scrollTo(0, document.documentElement.scrollHeight);
+            let maxHeight = document.documentElement.scrollHeight;
+            for (const c of containers) {
+              c.scrollTop = c.scrollHeight;
+              if (c.scrollHeight > maxHeight) maxHeight = c.scrollHeight;
+            }
+
+            const mainEl = document.querySelector('[role="main"]') || document.body;
+            const hasSpinner = Boolean(mainEl.querySelector('[role="progressbar"], [aria-busy="true"]'));
+            return { maxHeight, hasSpinner };
+          })
+          .catch(() => ({ maxHeight: 0, hasSpinner: false }));
+      };
+
+      if (!local) {
+        await humanPause(page, 1000, 1600);
+      }
+
+      await expandSeeMoreButtons();
+      await collectDom();
+
+      const maxRounds = local ? 30 : 80;
+      const maxDurationMs = local ? 15_000 : 90_000;
+      const startedAt = Date.now();
+      let prevGroupCount = map.size;
+      let prevHeight = 0;
+      let stagnantRounds = 0;
+
+      for (let round = 0; round < maxRounds; round++) {
+        if (Date.now() - startedAt > maxDurationMs) break;
+
+        await expandSeeMoreButtons();
+        const doJiggle = stagnantRounds >= 1;
+        const { maxHeight, hasSpinner } = await scrollAllContainers(doJiggle);
+
+        if (local) {
+          await page.waitForTimeout(80);
+        } else if (stagnantRounds > 0) {
+          await humanPause(page, 1500, 2300);
+        } else {
+          await humanPause(page, 850, 1450);
+        }
+
+        if (pendingNetworkParses.size > 0) {
+          await Promise.race([Promise.all([...pendingNetworkParses]), page.waitForTimeout(1000)]).catch(() => {});
+        }
+        await collectDom();
+
+        const curGroupCount = map.size;
+        const grew = curGroupCount > prevGroupCount || maxHeight > prevHeight + 20;
+        prevGroupCount = curGroupCount;
+        prevHeight = Math.max(prevHeight, maxHeight);
+
+        if (grew || hasSpinner) {
+          stagnantRounds = 0;
+        } else {
+          stagnantRounds += 1;
+          const expectedTotal = local ? 0 : await getExpectedTotal();
+          const stopThreshold = local ? 3 : expectedTotal > curGroupCount ? 6 : 4;
+          if (stagnantRounds >= stopThreshold) break;
+        }
+      }
+
+      if (pendingNetworkParses.size > 0) {
+        await Promise.race([Promise.all([...pendingNetworkParses]), page.waitForTimeout(1200)]).catch(() => {});
+      }
+      await collectDom();
+
+      return Array.from(map.values());
+    } finally {
+      page.off('response', onResponse);
+    }
   }
 }

@@ -1543,7 +1543,7 @@ document.getElementById('btn-scan-groups').onclick = async () => {
   const btn = document.getElementById('btn-scan-groups');
   const status = document.getElementById('scan-groups-status');
   btn.disabled = true;
-  status.textContent = 'Đang mở Chrome quét danh sách nhóm... vui lòng chờ 10–20 giây';
+  status.textContent = 'Đang mở Chrome cuộn và quét toàn bộ nhóm đã tham gia... (có thể mất 15–60 giây nếu nick vào nhiều nhóm)';
   try {
     const res = await api(`/api/accounts/${accountId}/scan-groups`, 'POST');
     scannedGroups = res.groups || [];

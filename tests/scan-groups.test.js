@@ -107,3 +107,98 @@ test('HTTP API scans groups for an account, marks alreadyAdded, and imports tick
     server.close();
   }
 });
+
+test('FacebookAdapter.scanJoinedGroups captures lazy-loaded virtualized lists, See More sections, and GraphQL batches', async () => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/graphql/') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      const payload = {
+        data: {
+          viewer: {
+            groups: [
+              { __typename: 'Group', id: '7001', name: 'Nhóm GraphQL Một', url: 'https://www.facebook.com/groups/7001/', viewer_join_state: 'MEMBER' },
+              { __typename: 'Group', id: '7002', name: 'Nhóm GraphQL Hai', url: 'https://www.facebook.com/groups/7002/', viewer_join_state: 'ADMIN' },
+              { __typename: 'Group', id: '7003', name: 'Nhóm Gợi Ý Không Tham Gia', url: 'https://www.facebook.com/groups/7003/', viewer_join_state: 'CAN_REQUEST' },
+            ],
+          },
+        },
+      };
+      res.end(`for (;;);\n${JSON.stringify(payload)}`);
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end(`
+      <html><body style="margin:0;">
+        <div role="navigation" style="height:200px; overflow-y:auto;">
+          <a href="/groups/sidebarpinned/">Nhóm Ghim Cột Trái</a>
+        </div>
+        <div role="main">
+          <h2>Tất cả nhóm bạn đã tham gia (35)</h2>
+          <div id="managed">
+            <button id="see-more" type="button">Xem thêm</button>
+          </div>
+          <div id="list"></div>
+          <div id="spacer" style="height:1200px;"></div>
+        </div>
+        <script>
+          const list = document.getElementById('list');
+          let batch = 0;
+          function renderBatch(b) {
+            // Simulate DOM virtualization: keep only latest 2 batches in DOM
+            if (list.children.length >= 10) {
+              for (let k = 0; k < 5 && list.firstChild; k++) list.removeChild(list.firstChild);
+            }
+            for (let i = 1; i <= 5; i++) {
+              const idx = b * 5 + i;
+              const row = document.createElement('div');
+              row.style.height = '260px';
+              row.innerHTML = '<a href="/groups/lazygroup' + idx + '/">Nhóm Lazy Số ' + idx + '</a>';
+              list.appendChild(row);
+            }
+          }
+          renderBatch(0);
+          batch = 1;
+
+          document.getElementById('see-more').addEventListener('click', () => {
+            const m = document.getElementById('managed');
+            m.innerHTML = '<a href="/groups/managed1/">Nhóm Quản Lý 1</a><a href="/groups/managed2/">Nhóm Quản Lý 2</a>';
+            fetch('/api/graphql/', { method: 'POST', body: '{}' });
+          });
+
+          window.addEventListener('scroll', () => {
+            if (batch < 6 && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 200) {
+              renderBatch(batch);
+              batch += 1;
+            }
+          });
+        </script>
+      </body></html>
+    `);
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-scan-deep-'));
+  const bm = new BrowserManager({ profilesDir: dir });
+  const adapter = new FacebookAdapter(bm);
+
+  try {
+    await bm.withAccountPage('acc1', { headless: true }, async (page) => {
+      const groups = await adapter.scanJoinedGroups(page, baseUrl);
+      const urls = new Set(groups.map((g) => g.url));
+      // 30 lazy virtualized groups + 2 managed (Xem them) + 1 sidebar + 2 GraphQL MEMBER/ADMIN = 35
+      assert.equal(groups.length, 35, `Expected 35 groups, got ${groups.length}`);
+      assert.ok(urls.has('https://www.facebook.com/groups/lazygroup1'), 'Must retain early virtualized group #1');
+      assert.ok(urls.has('https://www.facebook.com/groups/lazygroup30'), 'Must load final lazy group #30');
+      assert.ok(urls.has('https://www.facebook.com/groups/managed1'), 'Must click Xem thêm to load managed groups');
+      assert.ok(urls.has('https://www.facebook.com/groups/sidebarpinned'), 'Must capture sidebar joined group');
+      assert.ok(urls.has('https://www.facebook.com/groups/7001'), 'Must capture GraphQL MEMBER group');
+      assert.ok(urls.has('https://www.facebook.com/groups/7002'), 'Must capture GraphQL ADMIN group');
+      assert.ok(!urls.has('https://www.facebook.com/groups/7003'), 'Must skip CAN_REQUEST non-member group');
+    });
+  } finally {
+    await bm.closeAll();
+    server.close();
+  }
+});
