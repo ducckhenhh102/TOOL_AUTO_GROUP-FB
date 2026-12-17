@@ -7,7 +7,16 @@ let addingImageTemplateId = null;
 const openProxyEditors = new Set();
 const proxyDrafts = new Map();
 const checkingIpIds = new Set();
-const filterState = { groups: '', posts: '', logs: '' };
+const filterState = {
+  groups: '',
+  groupsQuery: '',
+  posts: '',
+  postsStatus: '',
+  logs: '',
+  logLevel: '',
+  templateType: 'all',
+};
+let settingsDirty = false;
 
 const STATUS_LABELS = {
   NOT_LOGGED_IN: ['Chưa đăng nhập', 'badge-muted'],
@@ -35,6 +44,17 @@ function esc(str) {
 function safeHref(url) {
   const s = String(url ?? '').trim();
   return /^https?:\/\//i.test(s) ? esc(s) : '#';
+}
+
+function getInitials(name) {
+  const cleaned = String(name || 'FB')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .trim();
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return 'FB';
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return (words[0][0] + words[1][0]).toUpperCase();
 }
 
 function normalizeGroupUrlClient(rawUrl) {
@@ -238,8 +258,57 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.add('hidden'), 3000);
+  showToast._t = setTimeout(() => el.classList.add('hidden'), 3200);
 }
+
+function setSettingsDirty(isDirty) {
+  settingsDirty = Boolean(isDirty);
+  const bar = document.getElementById('settings-save-bar');
+  const hint = document.getElementById('settings-dirty-hint');
+  if (bar) bar.classList.toggle('is-dirty', settingsDirty);
+  if (hint) {
+    hint.textContent = settingsDirty
+      ? 'Bạn có thay đổi chưa lưu — bấm "Lưu cài đặt" để áp dụng.'
+      : 'Thay đổi sẽ áp dụng ngay sau khi bấm Lưu.';
+  }
+}
+
+function openLightbox(src) {
+  const modal = document.getElementById('image-lightbox');
+  const img = document.getElementById('lightbox-img');
+  if (!modal || !img) return;
+  img.src = src;
+  modal.classList.remove('hidden');
+}
+
+function closeLightbox() {
+  const modal = document.getElementById('image-lightbox');
+  const img = document.getElementById('lightbox-img');
+  if (!modal) return;
+  modal.classList.add('hidden');
+  if (img) img.src = '';
+}
+
+const lightboxEl = document.getElementById('image-lightbox');
+if (lightboxEl) {
+  lightboxEl.addEventListener('click', (e) => {
+    if (e.target === lightboxEl || e.target.id === 'lightbox-close') {
+      closeLightbox();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !lightboxEl.classList.contains('hidden')) {
+      closeLightbox();
+    }
+  });
+}
+
+document.addEventListener('click', (e) => {
+  const thumbImg = e.target.closest('.thumb-item img');
+  if (thumbImg && thumbImg.src) {
+    openLightbox(thumbImg.src);
+  }
+});
 
 async function api(url, method = 'GET', body) {
   const res = await fetch(url, {
@@ -268,10 +337,11 @@ function renderAll() {
 
   const paused = Boolean(state.settings.masterPaused);
   const pauseBtn = document.getElementById('btn-master-pause');
-  pauseBtn.textContent = paused ? 'Tiếp tục chạy' : 'Tạm dừng toàn bộ';
+  pauseBtn.textContent = paused ? '▶ Tiếp tục chạy' : '⏸ Tạm dừng toàn bộ';
   pauseBtn.className = `btn full ${paused ? 'btn-ok' : 'btn-warn'}`;
 
   const sysPill = document.getElementById('sidebar-sys-status');
+  sysPill.classList.toggle('is-paused', paused);
   sysPill.innerHTML = paused
     ? '<span class="dot dot-paused"></span><span>Đang tạm dừng</span>'
     : '<span class="dot dot-ok"></span><span>Tự động đang bật</span>';
@@ -295,16 +365,32 @@ function renderOverview() {
   const hasGroups = state.groups.length > 0;
   const hasPostTpl = state.templates.some((t) => t.type === 'post' && t.enabled !== false);
   const hasReplyTpl = state.templates.some((t) => t.type === 'reply' && t.enabled !== false);
+  const hasTemplates = hasPostTpl && hasReplyTpl;
+  const doneCount = [hasReadyAcc, hasGroups, hasTemplates].filter(Boolean).length;
+  const pct = Math.round((doneCount / 3) * 100);
   const onboarding = document.getElementById('onboarding-banner');
 
-  if (!hasReadyAcc || !hasGroups || !hasPostTpl || !hasReplyTpl) {
+  if (doneCount < 3) {
     onboarding.classList.remove('hidden');
     onboarding.innerHTML = `
-      <strong>Thiết lập nhanh để bắt đầu chạy tự động:</strong>
+      <div class="onboarding-head">
+        <span class="onboarding-title">Thiết lập nhanh để bắt đầu chạy tự động</span>
+        <span class="onboarding-progress-meta">${doneCount}/3 bước hoàn thành</span>
+      </div>
+      <div class="onboarding-track"><div class="onboarding-fill" style="width:${pct}%"></div></div>
       <div class="onboarding-steps">
-        <div class="step-pill ${hasReadyAcc ? 'done' : ''}" onclick="switchTab('accounts')">${hasReadyAcc ? '✓' : '1.'} Đăng nhập nick Facebook</div>
-        <div class="step-pill ${hasGroups ? 'done' : ''}" onclick="switchTab('groups')">${hasGroups ? '✓' : '2.'} Thêm 10–15 link nhóm</div>
-        <div class="step-pill ${hasPostTpl && hasReplyTpl ? 'done' : ''}" onclick="switchTab('templates')">${hasPostTpl && hasReplyTpl ? '✓' : '3.'} Thêm mẫu bài đăng &amp; trả lời SĐT</div>
+        <div class="step-pill ${hasReadyAcc ? 'done' : ''}" onclick="switchTab('accounts')">
+          <span class="step-num">${hasReadyAcc ? '✓' : '1'}</span>
+          <span>Đăng nhập nick Facebook</span>
+        </div>
+        <div class="step-pill ${hasGroups ? 'done' : ''}" onclick="switchTab('groups')">
+          <span class="step-num">${hasGroups ? '✓' : '2'}</span>
+          <span>Quét hoặc thêm nhóm</span>
+        </div>
+        <div class="step-pill ${hasTemplates ? 'done' : ''}" onclick="switchTab('templates')">
+          <span class="step-num">${hasTemplates ? '✓' : '3'}</span>
+          <span>Thêm mẫu đăng bài &amp; trả lời</span>
+        </div>
       </div>
     `;
   } else {
@@ -321,18 +407,55 @@ function renderOverview() {
     { posts: 0, replies: 0, bumps: 0 }
   );
   const trackedCount = state.posts.filter((p) => p.status === 'TRACKED').length;
+  const enabledGroupsCount = state.groups.filter((g) => g.enabled).length;
 
   document.getElementById('overview-stats').innerHTML = `
-    <div class="stat-card"><div class="stat-label">Bài đã đăng hôm nay</div><div class="stat-value">${totals.posts}</div><div class="stat-sub">Lịch: ${esc((state.settings.dailyPostSlots || []).join(', ') || 'Chưa đặt')}</div></div>
-    <div class="stat-card"><div class="stat-label">Khách đã trả lời hôm nay</div><div class="stat-value">${totals.replies}</div><div class="stat-sub">${state.settings.realtimeComments ? 'Chế độ Real-time đang bật' : `Quét mỗi ${state.settings.notificationScanIntervalMinutes || 1} phút`}</div></div>
-    <div class="stat-card"><div class="stat-label">Bài cũ đã đẩy hôm nay</div><div class="stat-value">${totals.bumps}</div><div class="stat-sub">Trong ${state.settings.bumpWindowHours || 24} giờ gần nhất</div></div>
-    <div class="stat-card"><div class="stat-label">Bài đang theo dõi</div><div class="stat-value">${trackedCount}</div><div class="stat-sub">Trên ${state.groups.filter((g) => g.enabled).length} nhóm đang bật</div></div>
+    <div class="stat-card">
+      <div class="stat-top">
+        <div class="stat-label">Bài đã đăng hôm nay</div>
+        <span class="stat-icon icon-blue" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+        </span>
+      </div>
+      <div class="stat-value">${totals.posts}</div>
+      <div class="stat-sub">Lịch: ${esc((state.settings.dailyPostSlots || []).join(', ') || 'Chưa đặt')}</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-top">
+        <div class="stat-label">Khách đã trả lời hôm nay</div>
+        <span class="stat-icon icon-green" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        </span>
+      </div>
+      <div class="stat-value">${totals.replies}</div>
+      <div class="stat-sub">${state.settings.realtimeComments ? 'Real-time đang bật' : `Quét mỗi ${state.settings.notificationScanIntervalMinutes || 1} phút`}</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-top">
+        <div class="stat-label">Bài cũ đã đẩy hôm nay</div>
+        <span class="stat-icon icon-amber" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
+        </span>
+      </div>
+      <div class="stat-value">${totals.bumps}</div>
+      <div class="stat-sub">Trong ${state.settings.bumpWindowHours || 24} giờ gần nhất</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-top">
+        <div class="stat-label">Bài đang theo dõi</div>
+        <span class="stat-icon icon-violet" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        </span>
+      </div>
+      <div class="stat-value">${trackedCount}</div>
+      <div class="stat-sub">Trên ${enabledGroupsCount} nhóm đang bật</div>
+    </div>
   `;
 
   const s = state.settings;
   document.getElementById('overview-accounts').innerHTML =
     state.accounts.length === 0
-      ? '<div class="card muted">Chưa có tài khoản nào. Hãy sang mục <b>Tài khoản</b> để thêm nick Facebook của bạn.</div>'
+      ? '<div class="card empty-state">Chưa có tài khoản nào. Hãy sang mục <b>Tài khoản</b> để thêm nick Facebook của bạn.</div>'
       : state.accounts
           .map((a) => {
             const [label, cls] = STATUS_LABELS[a.status] || ['Không rõ', 'badge-muted'];
@@ -341,11 +464,17 @@ function renderOverview() {
             const rPct = Math.min(100, Math.round(((a.todayStats?.replies || 0) / (s.maxRepliesPerDay || 50)) * 100));
             const bPct = Math.min(100, Math.round(((a.todayStats?.bumps || 0) / (s.maxBumpsPerDay || 15)) * 100));
             return `
-            <div class="card ${a.enabled === false ? 'card-disabled' : ''}">
-              <div class="card-head">
-                <div>
-                  <strong>${esc(a.name)}</strong>
-                  <div class="muted">${esc(a.fbProfileName || 'Chưa liên kết tên Facebook')} ${a.realtimeListening ? '• <span style="color:var(--ok);font-weight:600;">Real-time đang lắng nghe</span>' : ''}</div>
+            <div class="card account-card ${a.enabled === false ? 'card-disabled' : ''}">
+              <div class="card-head" style="margin-bottom:0;">
+                <div class="account-identity">
+                  <div class="avatar-badge">${esc(getInitials(a.name))}</div>
+                  <div class="account-title-wrap">
+                    <div class="account-name">${esc(a.name)}</div>
+                    <div class="muted">
+                      ${esc(a.fbProfileName || 'Chưa liên kết tên Facebook')}
+                      ${a.realtimeListening ? ' • <span class="realtime-tag">Real-time đang lắng nghe</span>' : ''}
+                    </div>
+                  </div>
                 </div>
                 <div class="actions-row">
                   ${a.enabled === false ? '<span class="badge badge-muted">Đã tắt</span>' : ''}
@@ -358,7 +487,7 @@ function renderOverview() {
                   ? `<p class="net-warn-line">⚠ ${esc(info.conflicts[0].message)}${info.conflicts.length > 1 ? ` (+${info.conflicts.length - 1} cảnh báo)` : ''}</p>`
                   : ''
               }
-              ${a.statusNote ? `<p class="muted" style="color:var(--danger);margin-bottom:8px;">${esc(a.statusNote)}</p>` : ''}
+              ${a.statusNote ? `<p class="net-warn-line">${esc(a.statusNote)}</p>` : ''}
               <div class="quota-row">
                 <div class="quota-item"><span class="quota-label">Đăng bài</span><div class="quota-bar"><div class="quota-fill" style="width:${pPct}%"></div></div><span class="quota-num">${a.todayStats?.posts || 0}/${s.maxPostsPerDay || 45}</span></div>
                 <div class="quota-item"><span class="quota-label">Trả lời</span><div class="quota-bar"><div class="quota-fill ok" style="width:${rPct}%"></div></div><span class="quota-num">${a.todayStats?.replies || 0}/${s.maxRepliesPerDay || 50}</span></div>
@@ -493,7 +622,7 @@ function renderAccounts() {
   }
 
   if (state.accounts.length === 0) {
-    el.innerHTML = '<div class="card muted">Chưa có tài khoản Facebook nào.</div>';
+    el.innerHTML = '<div class="card empty-state">Chưa có tài khoản Facebook nào. Hãy thêm tài khoản đầu tiên ở khung phía trên.</div>';
   } else {
     el.innerHTML = state.accounts
       .map((a) => {
@@ -503,18 +632,26 @@ function renderAccounts() {
         const isCheckingIp = checkingIpIds.has(a.id);
         const draft = isEditorOpen ? getOrInitProxyDraft(a) : null;
         return `
-        <div class="card ${a.enabled === false ? 'card-disabled' : ''}">
-          <div class="card-head">
-            <div>
-              <strong>${esc(a.name)}</strong>
-              <div class="muted">${esc(a.fbProfileName || '')} ${a.fbProfileUrl ? `• <a href="${safeHref(a.fbProfileUrl)}" target="_blank" rel="noopener noreferrer">Trang cá nhân</a>` : ''}</div>
+        <div class="card account-card ${a.enabled === false ? 'card-disabled' : ''}">
+          <div class="card-head" style="margin-bottom:0;">
+            <div class="account-identity">
+              <div class="avatar-badge">${esc(getInitials(a.name))}</div>
+              <div class="account-title-wrap">
+                <div class="account-name">${esc(a.name)}</div>
+                <div class="muted">
+                  ${esc(a.fbProfileName || 'Chưa đăng nhập Facebook')}
+                  ${a.fbProfileUrl ? ` • <a href="${safeHref(a.fbProfileUrl)}" target="_blank" rel="noopener noreferrer">Trang cá nhân ↗</a>` : ''}
+                </div>
+              </div>
             </div>
             <div class="actions-row">
               ${a.enabled === false ? '<span class="badge badge-muted">Đã tắt</span>' : ''}
               <span class="badge ${cls}">${label}</span>
             </div>
           </div>
+
           ${renderNetworkPillsHtml(info, { showViewport: true })}
+
           ${
             info.conflicts.length > 0
               ? `<div class="conflict-box">
@@ -523,16 +660,21 @@ function renderAccounts() {
                 </div>`
               : ''
           }
-          ${a.statusNote ? `<p class="muted" style="color:var(--danger);margin-bottom:10px;">${esc(a.statusNote)}</p>` : ''}
-          <div class="actions-row">
-            <button class="btn btn-primary btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/open')">Mở Chrome đăng nhập</button>
-            <button class="btn btn-ok btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/finish')">Xác nhận đã đăng nhập</button>
-            <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'check')">Kiểm tra</button>
-            ${a.status === 'NEEDS_ATTENTION' || a.status === 'PAUSED' ? `<button class="btn btn-warn btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'resume')">Tiếp tục</button>` : ''}
-            <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="checkAccountIpUi(this.dataset.id)" ${isCheckingIp ? 'disabled' : ''}>${isCheckingIp ? 'Đang kiểm tra IP...' : 'Kiểm tra IP'}</button>
-            <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="toggleProxyEditor(this.dataset.id)">${isEditorOpen ? 'Ẩn cấu hình mạng' : 'Cấu hình Proxy / IP'}</button>
-            <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" data-next="${a.enabled !== false ? '0' : '1'}" onclick="toggleAccountEnabled(this.dataset.id, this.dataset.next === '1')">${a.enabled !== false ? 'Tắt nick' : 'Bật nick'}</button>
-            <button class="btn btn-danger btn-sm" data-id="${esc(a.id)}" onclick="deleteAccount(this.dataset.id)">Xóa</button>
+          ${a.statusNote ? `<p class="net-warn-line">${esc(a.statusNote)}</p>` : ''}
+
+          <div class="account-actions-stack">
+            <div class="account-actions-primary">
+              <button class="btn btn-primary btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/open')">Mở Chrome đăng nhập</button>
+              <button class="btn btn-ok btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/finish')">Xác nhận đã đăng nhập</button>
+              <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'check')">Kiểm tra nick</button>
+              ${a.status === 'NEEDS_ATTENTION' || a.status === 'PAUSED' ? `<button class="btn btn-warn btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'resume')">Tiếp tục</button>` : ''}
+            </div>
+            <div class="account-actions-secondary">
+              <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="checkAccountIpUi(this.dataset.id)" ${isCheckingIp ? 'disabled' : ''}>${isCheckingIp ? 'Đang kiểm tra IP...' : 'Kiểm tra IP'}</button>
+              <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="toggleProxyEditor(this.dataset.id)">${isEditorOpen ? 'Ẩn cấu hình mạng' : 'Cấu hình Proxy / IP'}</button>
+              <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" data-next="${a.enabled !== false ? '0' : '1'}" onclick="toggleAccountEnabled(this.dataset.id, this.dataset.next === '1')">${a.enabled !== false ? 'Tắt nick' : 'Bật nick'}</button>
+              <button class="btn btn-soft-danger btn-sm" data-id="${esc(a.id)}" onclick="deleteAccount(this.dataset.id)">Xóa</button>
+            </div>
           </div>
           ${isEditorOpen ? renderProxyEditorHtml(a, draft) : ''}
         </div>`;
@@ -569,9 +711,17 @@ function renderGroups() {
   filterState.groups = populateAccountFilter('groups-filter-account', filterState.groups);
   const accMap = new Map(state.accounts.map((a) => [a.id, a.name]));
   const dupSet = new Set(state.duplicateGroupUrls || []);
-  const filtered = filterState.groups
-    ? state.groups.filter((g) => g.accountId === filterState.groups)
-    : state.groups;
+  const q = filterState.groupsQuery.trim().toLowerCase();
+
+  const filtered = state.groups.filter((g) => {
+    if (filterState.groups && g.accountId !== filterState.groups) return false;
+    if (q) {
+      const name = (g.name || '').toLowerCase();
+      const url = (g.url || '').toLowerCase();
+      if (!name.includes(q) && !url.includes(q)) return false;
+    }
+    return true;
+  });
 
   const countHint = document.getElementById('groups-count-hint');
   if (countHint) {
@@ -594,9 +744,9 @@ function renderGroups() {
   if (filtered.length === 0) {
     const emptyMsg =
       state.groups.length === 0
-        ? 'Chưa có nhóm nào. Hãy dán link nhóm ở phía trên.'
-        : 'Không có nhóm nào thuộc tài khoản đang chọn.';
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">${emptyMsg}</td></tr>`;
+        ? 'Chưa có nhóm nào. Hãy bấm "Quét nhóm của nick này" hoặc dán link ở phía trên.'
+        : 'Không tìm thấy nhóm nào khớp bộ lọc hiện tại.';
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${emptyMsg}</td></tr>`;
     return;
   }
   tbody.innerHTML = filtered
@@ -610,13 +760,13 @@ function renderGroups() {
         <div class="muted">${esc(g.url)}</div>
         ${isDup ? '<span class="badge-dup">⚠ Trùng nhóm với nick khác</span>' : ''}
       </td>
-      <td>${esc(accMap.get(g.accountId) || 'Chưa gán')}</td>
-      <td>${fmtTime(g.lastPostedAt)}</td>
+      <td><span class="acc-pill">${esc(accMap.get(g.accountId) || 'Chưa gán')}</span></td>
+      <td style="font-variant-numeric:tabular-nums;">${fmtTime(g.lastPostedAt)}</td>
       <td><span class="badge ${g.enabled ? 'badge-ready' : 'badge-muted'}">${g.enabled ? 'Đang bật' : 'Đã tắt'}</span></td>
       <td>
         <div class="actions-row">
           <button class="btn btn-outline btn-sm" data-id="${esc(g.id)}" data-next="${!g.enabled ? '1' : '0'}" onclick="toggleGroup(this.dataset.id, this.dataset.next === '1')">${g.enabled ? 'Tắt' : 'Bật'}</button>
-          <button class="btn btn-danger btn-sm" data-id="${esc(g.id)}" onclick="deleteGroup(this.dataset.id)">Xóa</button>
+          <button class="btn btn-soft-danger btn-sm" data-id="${esc(g.id)}" onclick="deleteGroup(this.dataset.id)">Xóa</button>
         </div>
       </td>
     </tr>`;
@@ -625,23 +775,43 @@ function renderGroups() {
 }
 
 function renderTemplates() {
-  const sections = [
-    ['post', 'Mẫu bài đăng (chữ / ảnh)'],
-    ['reply', 'Mẫu trả lời bình luận khách (SĐT / ảnh)'],
-    ['bump', 'Mẫu bình luận đẩy bài cũ (chữ / ảnh)'],
+  const counts = { all: state.templates.length, post: 0, reply: 0, bump: 0 };
+  for (const t of state.templates) {
+    if (counts[t.type] !== undefined) counts[t.type] += 1;
+  }
+  const badgeIds = [
+    ['tpl-badge-all', counts.all],
+    ['tpl-badge-post', counts.post],
+    ['tpl-badge-reply', counts.reply],
+    ['tpl-badge-bump', counts.bump],
   ];
-  document.getElementById('templates-sections').innerHTML = sections
+  for (const [id, count] of badgeIds) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = count;
+  }
+
+  const allSections = [
+    ['post', 'Mẫu bài đăng (chữ / ảnh)', 'icon-blue'],
+    ['reply', 'Mẫu trả lời bình luận khách (SĐT / ảnh)', 'icon-green'],
+    ['bump', 'Mẫu bình luận đẩy bài cũ (chữ / ảnh)', 'icon-amber'],
+  ];
+  const visibleSections =
+    filterState.templateType === 'all'
+      ? allSections
+      : allSections.filter(([type]) => type === filterState.templateType);
+
+  document.getElementById('templates-sections').innerHTML = visibleSections
     .map(([type, title]) => {
       const items = state.templates.filter((t) => t.type === type);
       return `
-      <div class="card">
+      <div class="card" style="margin-bottom:0;">
         <div class="card-head">
           <h2>${title}</h2>
           <span class="badge badge-muted">${items.length} mẫu</span>
         </div>
         ${
           items.length === 0
-            ? '<p class="muted">Chưa có mẫu nào.</p>'
+            ? '<p class="muted">Chưa có mẫu nào trong nhóm này.</p>'
             : items
                 .map((t) => {
                   const imgs = Array.isArray(t.images) ? t.images : [];
@@ -651,22 +821,22 @@ function renderTemplates() {
                           .map(
                             (img) => `
                           <div class="thumb-item">
-                            <img src="/api/media/${encodeURIComponent(img)}" alt="Ảnh đính kèm" />
+                            <img src="/api/media/${encodeURIComponent(img)}" alt="Ảnh đính kèm" title="Bấm để phóng to" />
                             <button type="button" class="thumb-remove" data-id="${esc(t.id)}" data-img="${esc(img)}" onclick="removeTemplateImage(this.dataset.id, this.dataset.img)" title="Gỡ ảnh">×</button>
                           </div>`
                           )
                           .join('')}</div>`
                       : '';
                   return `
-              <div style="border-top:1px solid var(--border); padding:12px 0; display:flex; justify-content:space-between; align-items:flex-start; gap:14px;">
+              <div class="template-item-row ${t.enabled ? '' : 'template-item-disabled'}">
                 <div style="flex:1; min-width:0;">
-                  <div style="white-space:pre-wrap;">${t.text ? esc(t.text) : '<span class="muted">(Chỉ gửi ảnh)</span>'}</div>
+                  <div class="template-text">${t.text ? esc(t.text) : '<span class="muted">(Mẫu chỉ gửi ảnh)</span>'}</div>
                   ${thumbsHtml}
                 </div>
                 <div class="actions-row">
                   <button class="btn btn-outline btn-sm" data-id="${esc(t.id)}" onclick="pickImageForExistingTemplate(this.dataset.id)">+ Thêm ảnh</button>
                   <button class="btn btn-outline btn-sm" data-id="${esc(t.id)}" data-next="${!t.enabled ? '1' : '0'}" onclick="toggleTemplate(this.dataset.id, this.dataset.next === '1')">${t.enabled ? 'Đang bật' : 'Đang tắt'}</button>
-                  <button class="btn btn-danger btn-sm" data-id="${esc(t.id)}" onclick="deleteTemplate(this.dataset.id)">Xóa</button>
+                  <button class="btn btn-soft-danger btn-sm" data-id="${esc(t.id)}" onclick="deleteTemplate(this.dataset.id)">Xóa</button>
                 </div>
               </div>`;
                 })
@@ -680,9 +850,11 @@ function renderTemplates() {
 function renderPosts() {
   filterState.posts = populateAccountFilter('posts-filter-account', filterState.posts);
   const accMap = new Map(state.accounts.map((a) => [a.id, a.name]));
-  const filtered = filterState.posts
-    ? state.posts.filter((p) => p.accountId === filterState.posts)
-    : state.posts;
+  const filtered = state.posts.filter((p) => {
+    if (filterState.posts && p.accountId !== filterState.posts) return false;
+    if (filterState.postsStatus && p.status !== filterState.postsStatus) return false;
+    return true;
+  });
 
   const countHint = document.getElementById('posts-count-hint');
   if (countHint) {
@@ -696,8 +868,8 @@ function renderPosts() {
     const emptyMsg =
       state.posts.length === 0
         ? 'Chưa có bài viết nào được ghi nhận.'
-        : 'Không có bài viết nào thuộc tài khoản đang chọn.';
-    tbody.innerHTML = `<tr><td colspan="7" class="muted">${emptyMsg}</td></tr>`;
+        : 'Không có bài viết nào khớp bộ lọc đang chọn.';
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">${emptyMsg}</td></tr>`;
     return;
   }
   tbody.innerHTML = filtered
@@ -714,8 +886,8 @@ function renderPosts() {
         </td>
         <td><span class="acc-pill">${esc(accName)}</span></td>
         <td><span class="badge ${cls}">${label}</span></td>
-        <td><strong>${p.replyCount || 0}</strong></td>
-        <td><strong>${p.bumpCount || 0}</strong> / ${state.settings.maxBumpsPerPost || 1}</td>
+        <td><span class="metric-pill">${p.replyCount || 0}</span></td>
+        <td><span class="metric-pill">${p.bumpCount || 0} / ${state.settings.maxBumpsPerPost || 1}</span></td>
         <td>
           <button class="btn btn-outline btn-sm" data-id="${esc(p.id)}" data-next="${!p.bumpEnabled ? '1' : '0'}" onclick="togglePostBump(this.dataset.id, this.dataset.next === '1')">${p.bumpEnabled ? 'Đang bật' : 'Đã tắt'}</button>
         </td>
@@ -723,7 +895,7 @@ function renderPosts() {
           <div class="actions-row">
             ${p.status === 'PENDING_APPROVAL' ? `<button class="btn btn-primary btn-sm" data-id="${esc(p.id)}" onclick="promptApprovePost(this.dataset.id)">Nhập link</button>` : ''}
             <button class="btn btn-outline btn-sm" data-id="${esc(p.id)}" data-status="${esc(nextStatus)}" onclick="togglePostStatus(this.dataset.id, this.dataset.status)">${p.status === 'STOPPED' ? 'Theo dõi lại' : 'Ngừng'}</button>
-            <button class="btn btn-danger btn-sm" data-id="${esc(p.id)}" onclick="deletePost(this.dataset.id)">Xóa</button>
+            <button class="btn btn-soft-danger btn-sm" data-id="${esc(p.id)}" onclick="deletePost(this.dataset.id)">Xóa</button>
           </div>
         </td>
       </tr>`;
@@ -749,6 +921,7 @@ function renderSlotChips() {
 window.removeSlot = (slot) => {
   currentSlots = currentSlots.filter((s) => s !== slot);
   renderSlotChips();
+  setSettingsDirty(true);
 };
 
 document.getElementById('btn-add-slot').onclick = () => {
@@ -757,6 +930,7 @@ document.getElementById('btn-add-slot').onclick = () => {
   if (!currentSlots.includes(val)) {
     currentSlots = [...currentSlots, val].sort();
     renderSlotChips();
+    setSettingsDirty(true);
   }
 };
 
@@ -785,10 +959,23 @@ function renderSettings() {
   document.getElementById('set-limit-replies').value = s.maxRepliesPerDay ?? 50;
   document.getElementById('set-limit-bumps').value = s.maxBumpsPerDay ?? 15;
   document.getElementById('set-headless').checked = Boolean(s.headless);
+  setSettingsDirty(false);
+}
+
+const settingsFormEl = document.getElementById('form-settings');
+settingsFormEl.addEventListener('input', () => setSettingsDirty(true));
+settingsFormEl.addEventListener('change', () => setSettingsDirty(true));
+
+function highlightPreset(activeId) {
+  ['preset-safe', 'preset-balanced', 'preset-fast'].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.classList.toggle('active', id === activeId);
+  });
 }
 
 // Presets
 document.getElementById('preset-safe').onclick = () => {
+  highlightPreset('preset-safe');
   currentSlots = ['08:30', '19:30'];
   renderSlotChips();
   document.getElementById('set-jitter').value = 12;
@@ -802,10 +989,12 @@ document.getElementById('preset-safe').onclick = () => {
   document.getElementById('set-strict-ip').checked = true;
   document.getElementById('set-limit-posts').value = 30;
   document.getElementById('set-headless').checked = false;
+  setSettingsDirty(true);
   showToast('Đã điền cấu hình An toàn cao — bấm "Lưu cài đặt" để áp dụng');
 };
 
 document.getElementById('preset-balanced').onclick = () => {
+  highlightPreset('preset-balanced');
   currentSlots = ['08:30', '14:00', '19:30'];
   renderSlotChips();
   document.getElementById('set-jitter').value = 10;
@@ -819,10 +1008,12 @@ document.getElementById('preset-balanced').onclick = () => {
   document.getElementById('set-strict-ip').checked = true;
   document.getElementById('set-limit-posts').value = 45;
   document.getElementById('set-headless').checked = false;
+  setSettingsDirty(true);
   showToast('Đã điền cấu hình Cân bằng — bấm "Lưu cài đặt" để áp dụng');
 };
 
 document.getElementById('preset-fast').onclick = () => {
+  highlightPreset('preset-fast');
   document.getElementById('set-jitter').value = 2;
   document.getElementById('set-scan-interval').value = 5;
   document.getElementById('set-post-min').value = 30;
@@ -831,19 +1022,25 @@ document.getElementById('preset-fast').onclick = () => {
   document.getElementById('set-cmt-max').value = 20;
   document.getElementById('set-stagger-min').value = 5;
   document.getElementById('set-stagger-max').value = 15;
+  setSettingsDirty(true);
   showToast('Đã điền cấu hình Chạy thử nhanh — nhớ chỉnh lại chậm hơn khi chạy thật');
 };
 
 function renderLogs(logs) {
   filterState.logs = populateAccountFilter('log-filter-account', filterState.logs);
   const accMap = new Map((state?.accounts || []).map((a) => [a.id, a.name]));
-  const filtered = filterState.logs ? logs.filter((l) => l.accountId === filterState.logs) : logs;
+  const filtered = logs.filter((l) => {
+    if (filterState.logs && l.accountId !== filterState.logs) return false;
+    if (filterState.logLevel && (l.level || 'info') !== filterState.logLevel) return false;
+    return true;
+  });
+
   const box = document.getElementById('log-list');
   if (!filtered.length) {
     const emptyText = logs.length
-      ? 'Chưa có nhật ký nào cho tài khoản đang chọn.'
+      ? 'Chưa có nhật ký nào khớp bộ lọc đang chọn.'
       : 'Chưa có nhật ký hoạt động nào.';
-    box.innerHTML = `<div class="log-line">${emptyText}</div>`;
+    box.innerHTML = `<div class="log-line"><span class="log-time">--:--:--</span><span>${emptyText}</span></div>`;
     return;
   }
   box.innerHTML = [...filtered]
@@ -851,10 +1048,66 @@ function renderLogs(logs) {
     .slice(0, 100)
     .map((l) => {
       const accName = l.accountId ? accMap.get(l.accountId) : '';
-      const prefix = accName ? `[${accName}] ` : '';
-      return `<div class="log-line log-${esc(l.level || 'info')}">[${new Date(l.ts).toLocaleTimeString('vi-VN')}] ${esc(prefix)}${esc(l.message)}</div>`;
+      const timeStr = new Date(l.ts).toLocaleTimeString('vi-VN');
+      return `<div class="log-line log-${esc(l.level || 'info')}"><span class="log-time">[${esc(timeStr)}]</span>${accName ? `<span class="log-acc">[${esc(accName)}]</span>` : ''}<span>${esc(l.message)}</span></div>`;
     })
     .join('');
+}
+
+// Pill Tabs (Logs, Templates, Posts)
+const logLevelTabs = document.getElementById('log-level-tabs');
+if (logLevelTabs) {
+  logLevelTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pill-tab');
+    if (!btn) return;
+    filterState.logLevel = btn.dataset.level || '';
+    logLevelTabs.querySelectorAll('.pill-tab').forEach((b) => b.classList.toggle('active', b === btn));
+    if (state) renderLogs(state.logs || []);
+  });
+}
+
+const tplFilterTabs = document.getElementById('tpl-filter-tabs');
+if (tplFilterTabs) {
+  tplFilterTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pill-tab');
+    if (!btn) return;
+    filterState.templateType = btn.dataset.type || 'all';
+    tplFilterTabs.querySelectorAll('.pill-tab').forEach((b) => b.classList.toggle('active', b === btn));
+    if (state) renderTemplates();
+  });
+}
+
+const postsStatusTabs = document.getElementById('posts-status-tabs');
+if (postsStatusTabs) {
+  postsStatusTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pill-tab');
+    if (!btn) return;
+    filterState.postsStatus = btn.dataset.status || '';
+    postsStatusTabs.querySelectorAll('.pill-tab').forEach((b) => b.classList.toggle('active', b === btn));
+    if (state) renderPosts();
+  });
+}
+
+// Spintax quick-insert chips
+const spintaxChips = document.getElementById('spintax-chips');
+if (spintaxChips) {
+  spintaxChips.addEventListener('click', (e) => {
+    const btn = e.target.closest('.mini-chip');
+    if (!btn) return;
+    const snippet = btn.dataset.insert || '';
+    const textarea = document.getElementById('tpl-text');
+    if (!textarea || !snippet) return;
+    const start = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : textarea.value.length;
+    const end = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : textarea.value.length;
+    const before = textarea.value.slice(0, start);
+    const after = textarea.value.slice(end);
+    const padLeft = before && !/\s$/.test(before) ? ' ' : '';
+    const padRight = after && !/^\s/.test(after) ? ' ' : '';
+    textarea.value = before + padLeft + snippet + padRight + after;
+    const nextPos = (before + padLeft + snippet).length;
+    textarea.focus();
+    textarea.setSelectionRange(nextPos, nextPos);
+  });
 }
 
 // Proxy Editor Drafts & Actions
@@ -1164,6 +1417,13 @@ document.getElementById('groups-filter-account').addEventListener('change', (e) 
   filterState.groups = e.target.value;
   if (state) renderGroups();
 });
+const groupsSearchEl = document.getElementById('groups-search-input');
+if (groupsSearchEl) {
+  groupsSearchEl.addEventListener('input', (e) => {
+    filterState.groupsQuery = e.target.value || '';
+    if (state) renderGroups();
+  });
+}
 document.getElementById('posts-filter-account').addEventListener('change', (e) => {
   filterState.posts = e.target.value;
   if (state) renderPosts();
@@ -1316,7 +1576,7 @@ function renderDraftTemplateThumbs() {
     .map(
       (img) => `
       <div class="thumb-item">
-        <img src="/api/media/${encodeURIComponent(img)}" alt="Ảnh mẫu" />
+        <img src="/api/media/${encodeURIComponent(img)}" alt="Ảnh mẫu" title="Bấm để phóng to" />
         <button type="button" class="thumb-remove" data-img="${esc(img)}" onclick="removeDraftTemplateImage(this.dataset.img)" title="Gỡ ảnh">×</button>
       </div>`
     )
@@ -1347,15 +1607,9 @@ window.removeTemplateImage = async (id, img) => {
   showToast('Đã gỡ ảnh khỏi mẫu');
 };
 
-document.getElementById('btn-pick-tpl-images').onclick = () => {
-  const input = document.getElementById('tpl-images-input');
-  input.value = '';
-  input.click();
-};
-
-document.getElementById('tpl-images-input').onchange = async (e) => {
+async function handleDraftImageUpload(files) {
   try {
-    const added = await uploadImageFiles(e.target.files);
+    const added = await uploadImageFiles(files);
     if (added.length > 0) {
       draftTemplateImages = [...draftTemplateImages, ...added];
       renderDraftTemplateThumbs();
@@ -1364,6 +1618,43 @@ document.getElementById('tpl-images-input').onchange = async (e) => {
   } catch (err) {
     showToast(err.message);
   }
+}
+
+document.getElementById('btn-pick-tpl-images').onclick = (e) => {
+  e.stopPropagation();
+  const input = document.getElementById('tpl-images-input');
+  input.value = '';
+  input.click();
+};
+
+const dropzoneEl = document.getElementById('tpl-dropzone');
+if (dropzoneEl) {
+  dropzoneEl.addEventListener('click', (e) => {
+    if (e.target.closest('button')) return;
+    const input = document.getElementById('tpl-images-input');
+    input.value = '';
+    input.click();
+  });
+  ['dragenter', 'dragover'].forEach((ev) => {
+    dropzoneEl.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dropzoneEl.classList.add('is-dragover');
+    });
+  });
+  ['dragleave', 'drop'].forEach((ev) => {
+    dropzoneEl.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dropzoneEl.classList.remove('is-dragover');
+    });
+  });
+  dropzoneEl.addEventListener('drop', (e) => {
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) handleDraftImageUpload(files);
+  });
+}
+
+document.getElementById('tpl-images-input').onchange = async (e) => {
+  await handleDraftImageUpload(e.target.files);
 };
 
 document.getElementById('tpl-existing-image-input').onchange = async (e) => {
@@ -1440,6 +1731,7 @@ document.getElementById('form-settings').onsubmit = async (e) => {
       maxBumpsPerDay: Number(document.getElementById('set-limit-bumps').value),
       headless: document.getElementById('set-headless').checked,
     });
+    setSettingsDirty(false);
     showToast('Đã lưu cài đặt thành công!');
   } catch (err) {
     showToast(err.message);
@@ -1450,6 +1742,7 @@ function connectEvents() {
   const sse = new EventSource('/api/events');
   const statusEl = document.getElementById('sse-status');
   sse.onopen = () => {
+    statusEl.classList.remove('is-error');
     statusEl.textContent = 'Kết nối trực tiếp: Ổn định';
   };
   sse.addEventListener('state', (e) => {
@@ -1464,6 +1757,7 @@ function connectEvents() {
     }
   });
   sse.onerror = () => {
+    statusEl.classList.add('is-error');
     statusEl.textContent = 'Mất kết nối, đang thử lại...';
   };
 }
