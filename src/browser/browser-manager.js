@@ -123,6 +123,7 @@ export class BrowserManager {
     this._accountLocks = new Map();
     this._inFlightIpChecks = new Map();
     this._networkGeneration = new Map();
+    this._globalGeneration = 0;
   }
 
   getProfileDir(accountId) {
@@ -138,11 +139,11 @@ export class BrowserManager {
   }
 
   _getNetworkGen(accountId) {
-    return this._networkGeneration.get(accountId) || 0;
+    return `${this._globalGeneration}:${this._networkGeneration.get(accountId) || 0}`;
   }
 
   _bumpNetworkGen(accountId) {
-    this._networkGeneration.set(accountId, this._getNetworkGen(accountId) + 1);
+    this._networkGeneration.set(accountId, (this._networkGeneration.get(accountId) || 0) + 1);
   }
 
   async _withAccountLock(accountId, fn) {
@@ -198,7 +199,10 @@ export class BrowserManager {
   }
 
   _runDeduplicatedIpCheck(accountId, netCfg, { mode, accountName } = {}) {
-    let inFlight = this._inFlightIpChecks.get(accountId);
+    const netKey = getNetworkLaunchKey(netCfg);
+    const expectedGen = this._getNetworkGen(accountId);
+    const checkKey = `${accountId}::${netKey}::${expectedGen}`;
+    let inFlight = this._inFlightIpChecks.get(checkKey);
     if (!inFlight) {
       inFlight = (async () => {
         let res;
@@ -209,6 +213,17 @@ export class BrowserManager {
             ok: false,
             errorCode: 'IP_CHECK_FAILED',
             message: sanitizeSecrets(err?.message || 'Không thể kiểm tra IP công khai.', netCfg),
+          };
+        }
+
+        const currentAccount = this.store.getAccount(accountId);
+        const currentNetKey = currentAccount ? getNetworkLaunchKey(currentAccount.network) : '';
+        if (this._getNetworkGen(accountId) !== expectedGen || !currentAccount || currentNetKey !== netKey) {
+          return {
+            ok: false,
+            ip: '',
+            stale: true,
+            message: 'Cấu hình mạng của tài khoản đã thay đổi hoặc đã được đặt lại.',
           };
         }
 
@@ -241,13 +256,13 @@ export class BrowserManager {
           });
         }
 
-        return { ok, ip, message: safeError };
+        return { ok, ip, stale: false, message: safeError };
       })().finally(() => {
-        if (this._inFlightIpChecks.get(accountId) === inFlight) {
-          this._inFlightIpChecks.delete(accountId);
+        if (this._inFlightIpChecks.get(checkKey) === inFlight) {
+          this._inFlightIpChecks.delete(checkKey);
         }
       });
-      this._inFlightIpChecks.set(accountId, inFlight);
+      this._inFlightIpChecks.set(checkKey, inFlight);
     }
     return inFlight;
   }
@@ -307,10 +322,13 @@ export class BrowserManager {
         const latestAccount = this.store.getAccount(accountId) || account;
         const latestNet = latestAccount.network || rawNet;
         if (isIpCheckStale(latestNet, { forceCheck, nowMs: this.now(), ttlMs })) {
-          await this._runDeduplicatedIpCheck(accountId, latestNet, {
+          const directRes = await this._runDeduplicatedIpCheck(accountId, latestNet, {
             mode: 'direct',
             accountName: latestAccount.name,
           });
+          if (directRes?.stale) {
+            throw new ProxyError(directRes.message || 'Cấu hình mạng của tài khoản đã được đặt lại.', 'PROXY_ERROR');
+          }
         }
       }
 
@@ -436,6 +454,7 @@ export class BrowserManager {
         await this.closePersistentContext(accountId);
       }
 
+      const gen = this._getNetworkGen(accountId);
       const { context, networkKey } = await this._launchContext(accountId, headless);
       let watcherPage;
       try {
@@ -445,6 +464,13 @@ export class BrowserManager {
         await context.close().catch(() => {});
         await this._closeBridgeIfIdle(accountId);
         throw err;
+      }
+
+      if (this._getNetworkGen(accountId) !== gen) {
+        await watcherPage?.close?.().catch(() => {});
+        await context.close().catch(() => {});
+        await this._closeBridgeIfIdle(accountId);
+        throw new ProxyError('Cấu hình mạng của tài khoản đã được đặt lại.', 'PROXY_ERROR');
       }
 
       const entry = { context, watcherPage, headless, networkKey };
@@ -560,6 +586,11 @@ export class BrowserManager {
           let workerPage;
           try {
             workerPage = await persistent.context.newPage();
+            if (this._getNetworkGen(accountId) !== gen) {
+              await this.closePersistentContext(accountId);
+              await this.bridgeManager.closeBridge(accountId).catch(() => {});
+              throw new ProxyError('Cấu hình mạng của tài khoản đã được đặt lại.', 'PROXY_ERROR');
+            }
             workerPage.setDefaultTimeout?.(20_000);
             return await fn(workerPage, persistent.context);
           } finally {
@@ -575,10 +606,19 @@ export class BrowserManager {
 
       let context;
       try {
+        const gen = this._getNetworkGen(accountId);
         const launched = await this._launchContext(accountId, headless);
         context = launched.context;
+        if (this._getNetworkGen(accountId) !== gen) {
+          await context.close().catch(() => {});
+          context = null;
+          throw new ProxyError('Cấu hình mạng của tài khoản đã được đặt lại.', 'PROXY_ERROR');
+        }
         this._trackTempContext(accountId, context);
         const page = context.pages()[0] || (await context.newPage());
+        if (this._getNetworkGen(accountId) !== gen) {
+          throw new ProxyError('Cấu hình mạng của tài khoản đã được đặt lại.', 'PROXY_ERROR');
+        }
         page.setDefaultTimeout?.(20_000);
         return await fn(page, context);
       } finally {
@@ -606,6 +646,7 @@ export class BrowserManager {
   }
 
   async closeAll() {
+    this._globalGeneration += 1;
     for (const [accountId, ctx] of this.manualContexts.entries()) {
       this._bumpNetworkGen(accountId);
       this.manualContexts.delete(accountId);

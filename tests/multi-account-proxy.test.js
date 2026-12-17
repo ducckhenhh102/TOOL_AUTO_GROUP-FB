@@ -637,3 +637,171 @@ test('resetAccountNetwork and natural context close tear down contexts and SOCKS
     await bm.closeAll();
   }
 });
+
+test('Concurrency: stale IP check after proxy change, resetAccountNetwork during newPage(), and closeAll() during in-flight verify cancel cleanly', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-bm-conc-'));
+  const store = new Store(dir);
+  await store.init();
+
+  // 1. Slow in-flight checkIpFn superseded by proxy change + resetAccountNetwork
+  const acc1 = store.upsertAccount({
+    id: 'acc-stale',
+    name: 'Stale Check',
+    network: { mode: 'proxy', protocol: 'http', host: '10.1.0.1', port: 8080 },
+  });
+
+  let releaseOldCheck;
+  const oldCheckGate = new Promise((r) => (releaseOldCheck = r));
+  const seenHosts = [];
+  const launchedHosts = [];
+
+  const bm1 = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    checkIpFn: async (netCfg) => {
+      seenHosts.push(netCfg.host);
+      if (netCfg.host === '10.1.0.1') {
+        await oldCheckGate;
+        return { ok: false, errorCode: 'PROXY_TIMEOUT', message: 'proxy1 timeout' };
+      }
+      return { ok: true, ip: '203.0.113.200', latencyMs: 5 };
+    },
+    launchPersistentContext: async (_dir, opts) => {
+      launchedHosts.push(opts.proxy?.server);
+      return createMockContext();
+    },
+  });
+
+  try {
+    // Start a slow in-flight IP check (without holding _accountLocks, e.g. concurrent verification)
+    const oldVerify = bm1._verifyAccountNetwork(acc1.id);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Reconfigure to proxy2 and reset network while proxy1's check is still blocked
+    store.updateAccountNetwork(acc1.id, { mode: 'proxy', protocol: 'http', host: '10.2.0.2', port: 8080 });
+    await bm1.resetAccountNetwork(acc1.id);
+
+    // Relaunch with proxy2 while proxy1's check is STILL pending: must NOT wait on or reuse proxy1's promise
+    await bm1.withAccountPage(acc1.id, { headless: true }, async () => {});
+    assert.deepEqual(seenHosts, ['10.1.0.1', '10.2.0.2']);
+    assert.deepEqual(launchedHosts, ['http://10.2.0.2:8080']);
+    assert.equal(store.getAccount(acc1.id).network.lastCheckOk, true);
+    assert.equal(store.getAccount(acc1.id).network.lastCheckedIp, '203.0.113.200');
+
+    // Now release the old check and confirm it rejects cleanly without overwriting proxy2's store state
+    releaseOldCheck();
+    await assert.rejects(() => oldVerify, (err) => err instanceof ProxyError);
+    assert.equal(store.getAccount(acc1.id).network.lastCheckOk, true);
+    assert.equal(store.getAccount(acc1.id).network.lastCheckedIp, '203.0.113.200');
+    assert.equal(store.getAccount(acc1.id).network.lastCheckError, '');
+  } finally {
+    await bm1.closeAll();
+  }
+
+  // 2. resetAccountNetwork during await context.newPage() in ensurePersistentContext
+  const acc2 = store.upsertAccount({
+    id: 'acc-newpage-race',
+    name: 'NewPage Race',
+    network: {
+      mode: 'proxy',
+      protocol: 'socks5',
+      host: '10.3.0.1',
+      port: 1080,
+      username: 'u',
+      password: 'p',
+    },
+  });
+
+  let releaseNewPage;
+  const newPageGate = new Promise((r) => (releaseNewPage = r));
+  let enteredNewPage;
+  const enteredNewPagePromise = new Promise((r) => (enteredNewPage = r));
+  let createdCtx = null;
+  let bridgePortDuringNewPage = 0;
+
+  const bm2 = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    checkIpFn: async () => ({ ok: true, ip: '203.0.113.201', latencyMs: 5 }),
+    launchPersistentContext: async (_dir, opts) => {
+      bridgePortDuringNewPage = Number(new URL(opts.proxy.server).port);
+      let closed = false;
+      createdCtx = {
+        pages: () => [],
+        newPage: async () => {
+          enteredNewPage();
+          await newPageGate;
+          return { setDefaultTimeout: () => {}, isClosed: () => closed };
+        },
+        on: () => {},
+        close: async () => {
+          closed = true;
+        },
+        isClosedForTest: () => closed,
+      };
+      return createdCtx;
+    },
+  });
+
+  try {
+    const persistAttempt = bm2.ensurePersistentContext(acc2.id, { headless: true });
+    await enteredNewPagePromise;
+    assert.equal(await canConnectTcp('127.0.0.1', bridgePortDuringNewPage), true);
+
+    await bm2.resetAccountNetwork(acc2.id);
+    releaseNewPage();
+
+    await assert.rejects(() => persistAttempt, (err) => err instanceof ProxyError);
+    assert.equal(bm2.isPersistentActive(acc2.id), false);
+    assert.equal(createdCtx.isClosedForTest(), true);
+    assert.equal(await canConnectTcp('127.0.0.1', bridgePortDuringNewPage), false);
+  } finally {
+    await bm2.closeAll();
+  }
+
+  // 3. closeAll() during in-flight _verifyAccountNetwork prevents post-close Chrome launch & bridge leak
+  const acc3 = store.upsertAccount({
+    id: 'acc-closeall-race',
+    name: 'CloseAll Race',
+    network: {
+      mode: 'proxy',
+      protocol: 'socks5',
+      host: '10.4.0.1',
+      port: 1080,
+      username: 'u',
+      password: 'p',
+    },
+  });
+
+  let releaseVerify;
+  const verifyGate = new Promise((r) => (releaseVerify = r));
+  let enteredVerify;
+  const enteredVerifyPromise = new Promise((r) => (enteredVerify = r));
+  let acc3Launches = 0;
+  const bridgeManager3 = new Socks5BridgeManager();
+
+  const bm3 = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    bridgeManager: bridgeManager3,
+    checkIpFn: async () => {
+      enteredVerify();
+      await verifyGate;
+      return { ok: true, ip: '203.0.113.202', latencyMs: 5 };
+    },
+    launchPersistentContext: async () => {
+      acc3Launches += 1;
+      return createMockContext();
+    },
+  });
+
+  const jobAttempt = bm3.withAccountPage(acc3.id, { headless: true }, async () => {});
+  await enteredVerifyPromise;
+  await bm3.closeAll();
+  releaseVerify();
+
+  await assert.rejects(() => jobAttempt, (err) => err instanceof ProxyError);
+  assert.equal(acc3Launches, 0);
+  assert.equal(bridgeManager3._bridges.size, 0);
+  assert.equal(store.getAccount(acc3.id).network.lastCheckedIp, '');
+});
