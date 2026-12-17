@@ -106,3 +106,47 @@ test('Scheduler supports 1-minute comment scan interval and prevents overlapping
   await sched.tick();
   assert.equal(scans, 2);
 });
+
+test('Scheduler runs auto-bump only on configured dailyBumpSlots and deduplicates slots in Store', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-sched-bump-slots-'));
+  const store = new Store(dir);
+  await store.init();
+
+  const saved = store.updateSettings({
+    dailyBumpSlots: ['16:30', '11:00', '11:00', 'bad-val'],
+    slotJitterMinutes: 0,
+    realtimeComments: true,
+  });
+  assert.deepEqual(saved.dailyBumpSlots, ['11:00', '16:30']);
+
+  const bumpedSlots = [];
+  const workflows = {
+    runDailyPostSlot: async () => {},
+    runNotificationAndReplyScan: async () => {},
+    runAutoBump: async (opts = {}) => {
+      bumpedSlots.push(opts.slot || 'auto');
+    },
+  };
+
+  let fakeNow = new Date(2026, 11, 16, 10, 0, 0).getTime();
+  const sched = new Scheduler({ store, workflows, now: () => fakeNow, rng: () => 0.5 });
+
+  // At 10:00 -> before first bump slot 11:00 -> must NOT run auto-bump
+  await sched.tick();
+  assert.deepEqual(bumpedSlots, []);
+
+  // At 11:00 -> triggers 11:00 once
+  fakeNow = new Date(2026, 11, 16, 11, 0, 0).getTime();
+  await sched.tick();
+  assert.deepEqual(bumpedSlots, ['11:00']);
+
+  // At 12:30 -> must NOT re-trigger 11:00 and must NOT trigger 16:30 yet
+  fakeNow = new Date(2026, 11, 16, 12, 30, 0).getTime();
+  await sched.tick();
+  assert.deepEqual(bumpedSlots, ['11:00']);
+
+  // At 16:30 -> triggers 16:30 once
+  fakeNow = new Date(2026, 11, 16, 16, 30, 0).getTime();
+  await sched.tick();
+  assert.deepEqual(bumpedSlots, ['11:00', '16:30']);
+});

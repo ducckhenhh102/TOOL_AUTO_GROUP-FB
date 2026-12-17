@@ -531,6 +531,19 @@
                 </div>
               </div>
 
+              <div class="field">
+                <label>Khung giờ tự động bình luận lại bài viết</label>
+                <div class="slot-editor">
+                  <div class="slot-chips" id="bump-slot-chips"></div>
+                  <div class="slot-add-row">
+                    <input type="time" id="bump-slot-new-time" value="11:30" />
+                    <button type="button" class="btn btn-outline btn-sm" id="btn-add-bump-slot">+ Thêm khung giờ</button>
+                  </div>
+                </div>
+                <input type="hidden" id="set-bump-slots" />
+                <span class="help-text">Đặt khung giờ cố định mỗi ngày (ví dụ <code>11:30</code>, <code>16:30</code>, <code>21:00</code>). Nếu để trống, tool sẽ tự kiểm tra định kỳ mỗi 60 phút.</span>
+              </div>
+
               <div class="grid-2">
                 <div class="field">
                   <label for="set-scan-interval">Chu kỳ quét dự phòng (khi tắt Real-time)</label>

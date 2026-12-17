@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   activeHoursStart: '07:00',
   activeHoursEnd: '22:00',
   dailyPostSlots: ['08:30', '14:00', '19:30'],
+  dailyBumpSlots: [],
   slotJitterMinutes: 10,
   postDelayMinSec: 90,
   postDelayMaxSec: 240,
@@ -243,9 +244,18 @@ export class Store extends EventEmitter {
   updateSettings(patch) {
     this.data.settings = { ...this.data.settings, ...patch };
     if (Array.isArray(patch?.dailyPostSlots)) {
-      this.data.settings.dailyPostSlots = patch.dailyPostSlots
-        .map((s) => String(s).trim())
-        .filter((s) => /^\d{2}:\d{2}$/.test(s));
+      this.data.settings.dailyPostSlots = [...new Set(
+        patch.dailyPostSlots
+          .map((s) => String(s).trim())
+          .filter((s) => /^\d{2}:\d{2}$/.test(s))
+      )].sort();
+    }
+    if (Array.isArray(patch?.dailyBumpSlots)) {
+      this.data.settings.dailyBumpSlots = [...new Set(
+        patch.dailyBumpSlots
+          .map((s) => String(s).trim())
+          .filter((s) => /^\d{2}:\d{2}$/.test(s))
+      )].sort();
     }
     this._emitState();
     return this.getSettings();

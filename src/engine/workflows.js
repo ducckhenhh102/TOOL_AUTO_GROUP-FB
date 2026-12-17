@@ -613,7 +613,7 @@ export class WorkflowRunner {
     return summary;
   }
 
-  async runAutoBump({ manual = false } = {}) {
+  async runAutoBump({ manual = false, slot = null } = {}) {
     const settings = this.store.getSettings();
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
@@ -689,7 +689,7 @@ export class WorkflowRunner {
                     level: 'info',
                     accountId: acc.id,
                     flow: 'bump',
-                    message: `Đã bình luận lại bài viết tại nhóm "${grp.name}".`,
+                    message: `Đã bình luận lại bài viết tại nhóm "${grp.name}"${slot ? ` (khung ${slot})` : ''}.`,
                   });
                   if (i < candidates.length - 1) {
                     const keepGoing = await this._interruptibleSleep(

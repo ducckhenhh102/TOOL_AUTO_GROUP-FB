@@ -1,5 +1,6 @@
 let state = null;
 let currentSlots = ['08:30', '14:00', '19:30'];
+let currentBumpSlots = [];
 let scannedGroups = [];
 let scannedSelected = new Set();
 let draftTemplateImages = [];
@@ -438,7 +439,7 @@ function renderOverview() {
         </span>
       </div>
       <div class="stat-value">${totals.bumps}</div>
-      <div class="stat-sub">Trong ${state.settings.bumpWindowHours || 24} giờ gần nhất</div>
+      <div class="stat-sub">${(state.settings.dailyBumpSlots || []).length ? `Lịch: ${esc(state.settings.dailyBumpSlots.join(', '))}` : `Trong ${state.settings.bumpWindowHours || 24} giờ gần nhất (mỗi 60p)`}</div>
     </div>
     <div class="stat-card">
       <div class="stat-top">
@@ -934,12 +935,47 @@ document.getElementById('btn-add-slot').onclick = () => {
   }
 };
 
+function renderBumpSlotChips() {
+  const container = document.getElementById('bump-slot-chips');
+  if (!container) return;
+  if (!currentBumpSlots.length) {
+    container.innerHTML = '<span class="muted">Đang chạy tự động mỗi 60 phút — thêm khung giờ bên dưới nếu muốn cố định giờ chạy.</span>';
+  } else {
+    container.innerHTML = currentBumpSlots
+      .map(
+        (slot) =>
+          `<span class="slot-chip">${esc(slot)}<button type="button" data-slot="${esc(slot)}" onclick="removeBumpSlot(this.dataset.slot)" title="Xóa khung giờ">×</button></span>`
+      )
+      .join('');
+  }
+  const hidden = document.getElementById('set-bump-slots');
+  if (hidden) hidden.value = currentBumpSlots.join(', ');
+}
+
+window.removeBumpSlot = (slot) => {
+  currentBumpSlots = currentBumpSlots.filter((s) => s !== slot);
+  renderBumpSlotChips();
+  setSettingsDirty(true);
+};
+
+document.getElementById('btn-add-bump-slot').onclick = () => {
+  const val = document.getElementById('bump-slot-new-time').value;
+  if (!/^\d{2}:\d{2}$/.test(val)) return;
+  if (!currentBumpSlots.includes(val)) {
+    currentBumpSlots = [...currentBumpSlots, val].sort();
+    renderBumpSlotChips();
+    setSettingsDirty(true);
+  }
+};
+
 function renderSettings() {
   if (renderSettings._loaded) return;
   renderSettings._loaded = true;
   const s = state.settings;
   currentSlots = Array.isArray(s.dailyPostSlots) ? [...s.dailyPostSlots] : ['08:30', '14:00', '19:30'];
   renderSlotChips();
+  currentBumpSlots = Array.isArray(s.dailyBumpSlots) ? [...s.dailyBumpSlots] : [];
+  renderBumpSlotChips();
   document.getElementById('set-jitter').value = s.slotJitterMinutes ?? 10;
   document.getElementById('set-active-start').value = s.activeHoursStart || '07:00';
   document.getElementById('set-active-end').value = s.activeHoursEnd || '22:00';
@@ -1711,6 +1747,7 @@ document.getElementById('form-settings').onsubmit = async (e) => {
   try {
     await api('/api/settings', 'PUT', {
       dailyPostSlots: currentSlots,
+      dailyBumpSlots: currentBumpSlots,
       slotJitterMinutes: Number(document.getElementById('set-jitter').value),
       activeHoursStart: document.getElementById('set-active-start').value,
       activeHoursEnd: document.getElementById('set-active-end').value,

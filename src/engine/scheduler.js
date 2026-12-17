@@ -21,6 +21,7 @@ export class Scheduler {
     this._lastNotifScanAt = 0;
     this._lastBumpAt = 0;
     this._triggeredSlots = new Set();
+    this._triggeredBumpSlots = new Set();
     this._slotJitters = new Map();
   }
 
@@ -38,8 +39,8 @@ export class Scheduler {
     }
   }
 
-  _getSlotTargetMinutes(dateKey, slot, jitterMax) {
-    const key = `${dateKey}:${slot}`;
+  _getSlotTargetMinutes(dateKey, slot, jitterMax, kind = 'post') {
+    const key = `${dateKey}:${kind}:${slot}`;
     if (!this._slotJitters.has(key)) {
       const offset = Math.round((this.rng() * 2 - 1) * (jitterMax || 0));
       this._slotJitters.set(key, offset);
@@ -95,8 +96,19 @@ export class Scheduler {
         }
       }
 
-      // 3. Auto-Bump (every 60m)
-      if (nowMs - this._lastBumpAt >= 60 * 60_000) {
+      // 3. Auto-Bump (scheduled time slots if configured, otherwise every 60m)
+      const bumpSlots = Array.isArray(settings.dailyBumpSlots) ? settings.dailyBumpSlots : [];
+      if (bumpSlots.length > 0) {
+        for (const slot of bumpSlots) {
+          const triggerKey = `${dateKey}:bump:${slot}`;
+          if (this._triggeredBumpSlots.has(triggerKey)) continue;
+          const targetMinutes = this._getSlotTargetMinutes(dateKey, slot, settings.slotJitterMinutes ?? 10, 'bump');
+          if (nowMinutes >= targetMinutes) {
+            this._triggeredBumpSlots.add(triggerKey);
+            this.workflows.runAutoBump({ slot }).catch(() => {});
+          }
+        }
+      } else if (nowMs - this._lastBumpAt >= 60 * 60_000) {
         this._lastBumpAt = nowMs;
         this.workflows.runAutoBump().catch(() => {});
       }
