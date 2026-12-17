@@ -450,6 +450,80 @@ test('checkAccountIp succeeds in direct mode with fallback endpoints', async (t)
   assert.equal(typeof res.latencyMs, 'number');
 });
 
+test('checkAccountIp falls back on endpoint timeout and returns IP_CHECK_FAILED (not PROXY_TIMEOUT) in direct mode', async (t) => {
+  const srv = await startHttpServer((req, res) => {
+    if (req.url === '/stall') {
+      // Never respond so endpoint read times out
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('113.77.88.99');
+  });
+  const socks = await startMockSocks5Server({
+    expectedUser: 'u1',
+    expectedPass: 'p1',
+    hostMap: { 'ep.local': '127.0.0.1' },
+  });
+  const proxy = await startMockHttpProxy({ expectedUser: 'u1', expectedPass: 'p1', hostMap: { 'ep.local': '127.0.0.1' } });
+  t.after(async () => {
+    await proxy.close();
+    await socks.close();
+    await srv.close();
+  });
+
+  // 1) Direct mode: ep1 stalls -> falls back to ep2
+  const directFallback = await checkAccountIp(
+    { mode: 'direct' },
+    {
+      timeoutMs: 120,
+      endpoints: [
+        { url: `http://127.0.0.1:${srv.port}/stall`, mode: 'plain' },
+        { url: `http://127.0.0.1:${srv.port}/ok`, mode: 'plain' },
+      ],
+    }
+  );
+  assert.equal(directFallback.ok, true);
+  assert.equal(directFallback.ip, '113.77.88.99');
+
+  // 2) Direct mode: all endpoints stall -> IP_CHECK_FAILED (no proxy configured)
+  const directAllStall = await checkAccountIp(
+    { mode: 'direct' },
+    {
+      timeoutMs: 100,
+      endpoints: [{ url: `http://127.0.0.1:${srv.port}/stall`, mode: 'plain' }],
+    }
+  );
+  assert.equal(directAllStall.ok, false);
+  assert.equal(directAllStall.errorCode, 'IP_CHECK_FAILED');
+
+  // 3) Proxy mode (SOCKS5 & HTTP): tunnel succeeds, ep1 stalls -> falls back to ep2
+  const socksFallback = await checkAccountIp(
+    { mode: 'proxy', protocol: 'socks5', host: '127.0.0.1', port: socks.port, username: 'u1', password: 'p1' },
+    {
+      timeoutMs: 120,
+      endpoints: [
+        { url: `http://ep.local:${srv.port}/stall`, mode: 'plain' },
+        { url: `http://ep.local:${srv.port}/ok`, mode: 'plain' },
+      ],
+    }
+  );
+  assert.equal(socksFallback.ok, true);
+  assert.equal(socksFallback.ip, '113.77.88.99');
+
+  const httpProxyFallback = await checkAccountIp(
+    { mode: 'proxy', protocol: 'http', host: '127.0.0.1', port: proxy.port, username: 'u1', password: 'p1' },
+    {
+      timeoutMs: 120,
+      endpoints: [
+        { url: `http://ep.local:${srv.port}/stall`, mode: 'plain' },
+        { url: `http://ep.local:${srv.port}/ok`, mode: 'plain' },
+      ],
+    }
+  );
+  assert.equal(httpProxyFallback.ok, true);
+  assert.equal(httpProxyFallback.ip, '113.77.88.99');
+});
+
 test('checkAccountIp authenticates via local mock HTTP proxy and hides password on auth failure', async (t) => {
   const ipSrv = await startHttpServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -665,4 +739,68 @@ test('Socks5BridgeManager tunnels HTTP and CONNECT over authenticated SOCKS5, re
         s.on('error', reject);
       })
   );
+});
+
+test('Socks5BridgeManager aborts downstream response on mid-stream upstream error without appending Bad Gateway', async (t) => {
+  const targetSrv = await startHttpServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.write('partial-data-');
+    setTimeout(() => res.socket?.destroy(), 25);
+  });
+  const socks = await startMockSocks5Server({
+    expectedUser: 'bridge_u',
+    expectedPass: 'p@ss:123',
+    hostMap: { 'target.local': '127.0.0.1' },
+  });
+  const bridgeMgr = new Socks5BridgeManager();
+  t.after(async () => {
+    await bridgeMgr.closeAll();
+    await socks.close();
+    await targetSrv.close();
+  });
+
+  const bridge = await bridgeMgr.ensureBridge('acc_stream', {
+    protocol: 'socks5',
+    host: '127.0.0.1',
+    port: socks.port,
+    username: 'bridge_u',
+    password: 'p@ss:123',
+  });
+
+  const outcome = await new Promise((resolve) => {
+    const chunks = [];
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: bridge.port,
+        path: `http://target.local:${targetSrv.port}/mid-crash`,
+        method: 'GET',
+        headers: { Host: `target.local:${targetSrv.port}` },
+      },
+      (res) => {
+        res.on('data', (c) => chunks.push(c));
+        res.on('error', (err) => {
+          resolve({ aborted: true, timedOut: false, err, body: Buffer.concat(chunks).toString('utf8'), complete: res.complete });
+        });
+        res.on('close', () => {
+          resolve({ aborted: !res.complete, timedOut: false, body: Buffer.concat(chunks).toString('utf8'), complete: res.complete });
+        });
+        res.on('end', () => {
+          resolve({ aborted: false, timedOut: false, body: Buffer.concat(chunks).toString('utf8'), complete: res.complete });
+        });
+      }
+    );
+    req.setTimeout(1500, () => {
+      req.destroy();
+      resolve({ aborted: false, timedOut: true, body: Buffer.concat(chunks).toString('utf8'), complete: false });
+    });
+    req.on('error', (err) => {
+      resolve({ aborted: true, timedOut: false, err, body: Buffer.concat(chunks).toString('utf8'), complete: false });
+    });
+    req.end();
+  });
+
+  assert.equal(outcome.timedOut, false);
+  assert.equal(outcome.body.includes('Bad Gateway'), false);
+  assert.equal(outcome.aborted || !outcome.complete, true);
 });

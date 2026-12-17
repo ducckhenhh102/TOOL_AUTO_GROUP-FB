@@ -626,7 +626,7 @@ function upgradeToTls(socket, servername, timeoutMs) {
     tlsSocket.on('error', () => {});
     const timer = setTimeout(() => {
       tlsSocket.destroy();
-      reject(new NetworkStepError('PROXY_TIMEOUT', 'Bắt tay TLS qua proxy quá thời gian chờ.'));
+      reject(new NetworkStepError('IP_CHECK_FAILED', 'Bắt tay TLS với dịch vụ kiểm tra IP qua proxy quá thời gian chờ.'));
     }, timeoutMs);
 
     const onSecure = () => {
@@ -669,7 +669,7 @@ async function requestOverTransportSocket(transportSocket, targetUrl, timeoutMs,
   }
 }
 
-function readHttpResponseBody(req, timeoutMs) {
+function readHttpResponseBody(req, timeoutMs, getTimeoutError = null) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (err, val) => {
@@ -682,7 +682,11 @@ function readHttpResponseBody(req, timeoutMs) {
 
     const timer = setTimeout(() => {
       req.destroy();
-      finish(new NetworkStepError('PROXY_TIMEOUT', 'Yêu cầu kiểm tra IP quá thời gian chờ.'));
+      const timeoutErr =
+        typeof getTimeoutError === 'function'
+          ? getTimeoutError()
+          : new NetworkStepError('IP_CHECK_FAILED', 'Dịch vụ kiểm tra IP quá thời gian chờ.');
+      finish(timeoutErr);
     }, timeoutMs);
 
     req.on('response', (res) => {
@@ -766,9 +770,23 @@ async function requestViaHttpProxy(proxy, targetUrl, timeoutMs) {
       agent: false,
       headers,
     });
+    let proxySocketConnected = false;
+    req.on('socket', (sock) => {
+      if (!sock.connecting) {
+        proxySocketConnected = true;
+      } else {
+        sock.once('connect', () => {
+          proxySocketConnected = true;
+        });
+      }
+    });
     let res;
     try {
-      res = await readHttpResponseBody(req, timeoutMs);
+      res = await readHttpResponseBody(req, timeoutMs, () =>
+        proxySocketConnected
+          ? new NetworkStepError('IP_CHECK_FAILED', 'Dịch vụ kiểm tra IP qua proxy HTTP quá thời gian chờ.')
+          : new NetworkStepError('PROXY_TIMEOUT', 'Kết nối tới proxy HTTP quá thời gian chờ.')
+      );
     } catch (err) {
       if (err instanceof NetworkStepError) throw err;
       if (UNREACHABLE_ERR_CODES.has(err?.code)) {
@@ -1149,6 +1167,19 @@ export class Socks5BridgeManager {
         forwardHeaders.host = targetUrl.host;
         forwardHeaders.connection = 'close';
 
+        let responseFinished = false;
+        const abortOrFail = () => {
+          if (responseFinished) return;
+          responseFinished = true;
+          upstreamSocket.destroy();
+          if (!res.headersSent) {
+            res.writeHead(502);
+            res.end('Bad Gateway');
+          } else {
+            res.destroy();
+          }
+        };
+
         const proxyReq = http.request(
           {
             createConnection: () => upstreamSocket,
@@ -1160,16 +1191,20 @@ export class Socks5BridgeManager {
           },
           (proxyRes) => {
             res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+            proxyRes.on('error', abortOrFail);
+            proxyRes.on('aborted', abortOrFail);
+            proxyRes.on('close', () => {
+              if (!proxyRes.complete) abortOrFail();
+            });
+            proxyRes.on('end', () => {
+              responseFinished = true;
+              upstreamSocket.destroy();
+            });
             proxyRes.pipe(res);
-            proxyRes.on('end', () => upstreamSocket.destroy());
           }
         );
 
-        proxyReq.on('error', () => {
-          upstreamSocket.destroy();
-          if (!res.headersSent) res.writeHead(502);
-          res.end('Bad Gateway');
-        });
+        proxyReq.on('error', abortOrFail);
         res.on('close', () => {
           if (!res.writableFinished) upstreamSocket.destroy();
         });
