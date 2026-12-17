@@ -506,15 +506,15 @@
               </div>
             </div>
 
-            <!-- Card 2: Bình luận & Bình luận lại bài viết -->
+            <!-- Card 2: Trả lời khách hàng (Luôn tự động) -->
             <div class="card settings-card">
               <div class="section-head">
                 <div class="section-icon icon-green">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
                 </div>
                 <div>
-                  <h2>2. Quét bình luận &amp; Bình luận lại bài viết</h2>
-                  <p class="muted">Tự động trả lời khách mới và bình luận lại 1 bài viết/nhóm/ngày</p>
+                  <h2>2. Trả lời bình luận khách hàng (Luôn tự động)</h2>
+                  <p class="muted">Khách vừa bình luận vào bài của bạn là tool tự động trả lời ngay — luôn chạy liên tục, không phụ thuộc khung giờ</p>
                 </div>
               </div>
 
@@ -531,8 +531,30 @@
                 </div>
               </div>
 
+              <div class="field" style="max-width:440px;">
+                <label for="set-scan-interval">Chu kỳ quét dự phòng (chỉ dùng khi tắt Real-time)</label>
+                <div class="input-unit">
+                  <input type="number" id="set-scan-interval" min="1" max="60" />
+                  <span>phút / lần</span>
+                </div>
+                <span class="help-text">Khi tắt Real-time ở trên, tool sẽ quét thông báo trả lời khách định kỳ (1–60 phút/lần)</span>
+              </div>
+            </div>
+
+            <!-- Card 3: Bình luận lại bài viết cũ (Cho nổi bài) -->
+            <div class="card settings-card">
+              <div class="section-head">
+                <div class="section-icon icon-violet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
+                </div>
+                <div>
+                  <h2>3. Bình luận lại bài viết cũ (Cho nổi bài lên đầu nhóm)</h2>
+                  <p class="muted">Chỉ áp dụng cho việc tự bình luận lại bài cũ của bạn để bài nổi lên (không ảnh hưởng trả lời khách hàng)</p>
+                </div>
+              </div>
+
               <div class="field">
-                <label>Khung giờ tự động bình luận lại bài viết</label>
+                <label>Khung giờ tự động bình luận lại bài viết cũ</label>
                 <div class="slot-editor">
                   <div class="slot-chips" id="bump-slot-chips"></div>
                   <div class="slot-add-row">
@@ -541,25 +563,17 @@
                   </div>
                 </div>
                 <input type="hidden" id="set-bump-slots" />
-                <span class="help-text">Đặt khung giờ cố định mỗi ngày (ví dụ <code>11:30</code>, <code>16:30</code>, <code>21:00</code>). Nếu để trống, tool sẽ tự kiểm tra định kỳ mỗi 60 phút.</span>
+                <span class="help-text">Đặt khung giờ cố định mỗi ngày để tự bình luận kéo bài cũ lên (ví dụ <code>11:30</code>, <code>16:30</code>, <code>21:00</code>). Nếu để trống, tool tự kiểm tra mỗi 60 phút.</span>
               </div>
 
-              <div class="grid-2">
+              <div class="grid-3">
                 <div class="field">
-                  <label for="set-scan-interval">Chu kỳ quét dự phòng (khi tắt Real-time)</label>
-                  <div class="input-unit">
-                    <input type="number" id="set-scan-interval" min="1" max="60" />
-                    <span>phút / lần</span>
-                  </div>
-                  <span class="help-text">Chỉ dùng khi tắt Real-time ở trên (đặt từ 1–60 phút)</span>
-                </div>
-                <div class="field">
-                  <label for="set-bump-window">Phạm vi bài viết được bình luận lại</label>
+                  <label for="set-bump-window">Phạm vi bài cũ được bình luận lại</label>
                   <div class="input-unit">
                     <input type="number" id="set-bump-window" min="1" max="168" />
                     <span>giờ gần nhất</span>
                   </div>
-                  <span class="help-text">24 giờ = chỉ bình luận lại bài viết trong 1 ngày gần nhất</span>
+                  <span class="help-text">24 giờ = chỉ kéo các bài đăng trong 1 ngày gần nhất</span>
                 </div>
                 <div class="field">
                   <label for="set-bump-idle">Chờ im ắng tối thiểu trước khi bình luận lại</label>
@@ -567,7 +581,7 @@
                     <input type="number" id="set-bump-idle" min="1" max="72" />
                     <span>giờ</span>
                   </div>
-                  <span class="help-text">Tránh vừa đăng hoặc vừa có khách hỏi đã tự bình luận lại bài viết</span>
+                  <span class="help-text">Tránh bài vừa đăng hoặc vừa có khách hỏi đã tự kéo</span>
                 </div>
                 <div class="field">
                   <label for="set-max-bumps-post">Số lần bình luận lại tối đa mỗi bài</label>
@@ -580,14 +594,14 @@
               </div>
             </div>
 
-            <!-- Card 3: Nhịp nghỉ & Hạn mức an toàn -->
+            <!-- Card 4: Nhịp nghỉ & Hạn mức an toàn -->
             <div class="card settings-card">
               <div class="section-head">
                 <div class="section-icon icon-amber">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                 </div>
                 <div>
-                  <h2>3. Khoảng nghỉ &amp; Giới hạn an toàn (Chống quét)</h2>
+                  <h2>4. Khoảng nghỉ &amp; Giới hạn an toàn (Chống quét)</h2>
                   <p class="muted">Giãn thời gian thao tác tự nhiên và tách riêng hạn mức từng tác vụ</p>
                 </div>
               </div>
@@ -682,7 +696,7 @@
               </div>
             </div>
 
-            <!-- Card 4: Trình duyệt -->
+            <!-- Card 5: Trình duyệt -->
             <div class="card settings-card">
               <div class="toggle-row">
                 <div class="section-head">
@@ -690,7 +704,7 @@
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
                   </div>
                   <div>
-                    <h2>4. Chế độ chạy ẩn trình duyệt Chrome (Headless)</h2>
+                    <h2>5. Chế độ chạy ẩn trình duyệt Chrome (Headless)</h2>
                     <p class="muted">Khuyên <b>tắt</b> (hiện cửa sổ Chrome) để trình duyệt có hành vi tự nhiên và giảm nguy cơ bị Facebook quét.</p>
                   </div>
                 </div>
