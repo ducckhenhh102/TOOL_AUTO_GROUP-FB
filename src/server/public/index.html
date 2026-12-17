@@ -86,6 +86,11 @@
               <h2>Nhật ký hoạt động trực tiếp</h2>
               <p class="muted">Cập nhật tự động theo thời gian thực khi tool thao tác</p>
             </div>
+            <div class="toolbar-filter">
+              <select id="log-filter-account" class="filter-select" aria-label="Lọc nhật ký theo tài khoản">
+                <option value="">Tất cả tài khoản</option>
+              </select>
+            </div>
           </div>
           <div class="log-box" id="log-list"></div>
         </div>
@@ -96,17 +101,19 @@
         <header class="page-head">
           <div>
             <h1>Tài khoản Facebook</h1>
-            <p class="page-sub">Mỗi tài khoản dùng một hồ sơ Chrome độc lập — chỉ cần đăng nhập 1 lần</p>
+            <p class="page-sub">Mỗi tài khoản dùng hồ sơ Chrome &amp; IP riêng (khuyên dùng: 1 IP mạng nhà + 2 Proxy tĩnh) — chỉ cần đăng nhập 1 lần</p>
           </div>
         </header>
         <div class="card">
           <h2>Thêm tài khoản mới</h2>
           <form id="form-add-account" class="inline-form">
             <input type="text" id="acc-name-input" placeholder="Tên gợi nhớ (ví dụ: Nick Chính, Nick Bán Hàng)" required />
+            <input type="text" id="acc-proxy-input" placeholder="Proxy (tùy chọn: ip:port:user:pass)" autocomplete="off" />
             <button type="submit" class="btn btn-primary">+ Thêm tài khoản</button>
           </form>
+          <p class="help-text" style="margin-top:8px;">Nick đầu tiên có thể dùng IP mạng nhà (để trống ô Proxy); từ nick thứ 2 nên dán Proxy riêng (<code>ip:port:user:pass</code> hoặc <code>socks5://user:pass@ip:port</code>).</p>
         </div>
-        <div class="cards-grid" id="accounts-list"></div>
+        <div class="cards-grid accounts-grid" id="accounts-list"></div>
       </section>
 
       <!-- TAB 3: NHÓM -->
@@ -162,6 +169,16 @@
         </details>
 
         <div class="card table-card">
+          <div class="table-toolbar">
+            <div class="table-toolbar-left">
+              <label for="groups-filter-account" class="toolbar-label">Tài khoản:</label>
+              <select id="groups-filter-account" class="filter-select" aria-label="Lọc nhóm theo tài khoản">
+                <option value="">Tất cả tài khoản</option>
+              </select>
+              <span id="groups-count-hint" class="muted"></span>
+            </div>
+            <div id="groups-dup-hint" class="dup-hint hidden"></div>
+          </div>
           <table class="table">
             <thead>
               <tr>
@@ -228,10 +245,20 @@
           </form>
         </div>
         <div class="card table-card">
+          <div class="table-toolbar">
+            <div class="table-toolbar-left">
+              <label for="posts-filter-account" class="toolbar-label">Tài khoản:</label>
+              <select id="posts-filter-account" class="filter-select" aria-label="Lọc bài viết theo tài khoản">
+                <option value="">Tất cả tài khoản</option>
+              </select>
+              <span id="posts-count-hint" class="muted"></span>
+            </div>
+          </div>
           <table class="table">
             <thead>
               <tr>
                 <th>Nhóm &amp; Nội dung</th>
+                <th>Tài khoản</th>
                 <th>Trạng thái</th>
                 <th>Trả lời</th>
                 <th>Đẩy bài</th>
@@ -253,7 +280,7 @@
           </div>
           <div class="preset-bar">
             <span class="muted">Gợi ý nhanh:</span>
-            <button type="button" class="chip-btn" id="preset-safe">An toàn cao (1 nick)</button>
+            <button type="button" class="chip-btn" id="preset-safe">An toàn cao</button>
             <button type="button" class="chip-btn" id="preset-balanced">Cân bằng</button>
             <button type="button" class="chip-btn" id="preset-fast">Chạy thử nhanh</button>
           </div>
@@ -409,6 +436,33 @@
                 </div>
                 <span class="help-text">Giãn nhịp khi trả lời nhiều khách cùng lúc</span>
               </div>
+            </div>
+
+            <div class="field">
+              <label>Lệch pha giữa các nick khi đăng/đẩy bài</label>
+              <div class="range-group" style="max-width:440px;">
+                <div class="input-unit">
+                  <input type="number" id="set-stagger-min" min="0" />
+                  <span>giây</span>
+                </div>
+                <span class="range-sep">đến</span>
+                <div class="input-unit">
+                  <input type="number" id="set-stagger-max" min="0" />
+                  <span>giây</span>
+                </div>
+              </div>
+              <span class="help-text">Tránh 3 nick cùng đăng bài đúng một giây; mặc định 30–90 giây</span>
+            </div>
+
+            <div class="toggle-row" style="padding:10px 12px; background:var(--surface-subtle); border:1px solid var(--border); border-radius:10px;">
+              <div>
+                <strong>Khóa nghiêm ngặt chống trùng IP (Khuyên bật)</strong>
+                <p class="muted">Chặn tối đa 1 nick dùng IP mạng nhà và chặn trùng Proxy/IP đầu ra. Nick gắn Proxy luôn khóa an toàn nếu proxy chết.</p>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="set-strict-ip" />
+                <span class="slider"></span>
+              </label>
             </div>
 
             <div class="divider"></div>
