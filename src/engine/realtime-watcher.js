@@ -37,6 +37,8 @@ export class RealtimeWatcher {
     this.now = now;
     this._timer = null;
     this._syncing = false;
+    this._stopped = false;
+    this._runGen = 0;
     this._seenToastKeys = new Set();
     this._lastBellCount = new Map();
     this._lastTitleCount = new Map();
@@ -207,6 +209,8 @@ export class RealtimeWatcher {
 
   start() {
     if (this._timer) return;
+    this._stopped = false;
+    this._runGen += 1;
     this._timer = setInterval(() => {
       this.syncOnce().catch(() => {});
     }, this.pollIntervalMs);
@@ -214,6 +218,8 @@ export class RealtimeWatcher {
   }
 
   async stop() {
+    this._stopped = true;
+    this._runGen += 1;
     if (this._timer) {
       clearInterval(this._timer);
       this._timer = null;
@@ -233,51 +239,84 @@ export class RealtimeWatcher {
     return this._initializedAccounts.has(accountId) && this.browserManager.isPersistentActive(accountId);
   }
 
+  _isAborted(runGen) {
+    return this._stopped || this._runGen !== runGen;
+  }
+
+  _isWatcherActive(settings) {
+    return (
+      Boolean(settings.realtimeComments) &&
+      !settings.masterPaused &&
+      isWithinActiveHours(new Date(this.now()), settings.activeHoursStart, settings.activeHoursEnd)
+    );
+  }
+
+  _isAccountEligible(acc) {
+    return (
+      Boolean(acc) &&
+      Boolean(acc.enabled) &&
+      acc.status !== 'PAUSED' &&
+      acc.status !== 'NEEDS_ATTENTION' &&
+      acc.status !== 'NOT_LOGGED_IN' &&
+      !this.browserManager.isManualLoginActive(acc.id)
+    );
+  }
+
+  _clearAccountState(accountId) {
+    this._initializedAccounts.delete(accountId);
+    this._lastBellCount.delete(accountId);
+    this._lastTitleCount.delete(accountId);
+  }
+
+  _checkSyncState(accountId, runGen) {
+    if (this._isAborted(runGen)) return { abort: true };
+    const latestSettings = this.store.getSettings();
+    if (!this._isWatcherActive(latestSettings)) return { abort: true };
+    const freshAcc = this.store.getAccount(accountId);
+    if (!this._isAccountEligible(freshAcc)) return { abort: false, skip: true };
+    return { abort: false, skip: false, settings: latestSettings };
+  }
+
   async syncOnce() {
-    if (this._syncing) return;
+    if (this._syncing || this._stopped) return;
     this._syncing = true;
+    const runGen = this._runGen;
     try {
       const settings = this.store.getSettings();
-      const date = new Date(this.now());
-      const active =
-        Boolean(settings.realtimeComments) &&
-        !settings.masterPaused &&
-        isWithinActiveHours(date, settings.activeHoursStart, settings.activeHoursEnd);
+      const active = this._isWatcherActive(settings);
 
       const accounts = this.store.listAccounts();
       const eligibleIds = new Set(
-        active
-          ? accounts
-              .filter(
-                (a) =>
-                  a.enabled &&
-                  a.status !== 'PAUSED' &&
-                  a.status !== 'NEEDS_ATTENTION' &&
-                  a.status !== 'NOT_LOGGED_IN' &&
-                  !this.browserManager.isManualLoginActive(a.id)
-              )
-              .map((a) => a.id)
-          : []
+        active ? accounts.filter((a) => this._isAccountEligible(a)).map((a) => a.id) : []
       );
 
       // Close persistent contexts for accounts no longer eligible
       for (const accId of [...this._initializedAccounts]) {
+        if (this._isAborted(runGen)) return;
         if (!eligibleIds.has(accId)) {
           await this.browserManager.closePersistentContext(accId);
-          this._initializedAccounts.delete(accId);
-          this._lastBellCount.delete(accId);
+          this._clearAccountState(accId);
         }
       }
 
-      if (!active) return;
+      if (!active || this._isAborted(runGen)) return;
 
       let launchedThisTick = 0;
       for (const accId of eligibleIds) {
+        let state = this._checkSyncState(accId, runGen);
+        if (state.abort) return;
+        if (state.skip) continue;
+
         const wasActive = this.browserManager.isPersistentActive(accId);
         if (!wasActive && launchedThisTick > 0 && this.startupStaggerMs > 0) {
           await this.sleep(this.startupStaggerMs);
+          state = this._checkSyncState(accId, runGen);
+          if (state.abort) return;
+          if (state.skip) continue;
         }
-        await this._watchAccount(accId, settings);
+
+        await this._watchAccount(accId, state.settings, runGen);
+        if (this._isAborted(runGen)) return;
         if (!wasActive && this.browserManager.isPersistentActive(accId)) {
           launchedThisTick += 1;
         }
@@ -289,8 +328,7 @@ export class RealtimeWatcher {
 
   async _haltAccountOnError(accountId, reason, logMessage) {
     await this.browserManager.closePersistentContext(accountId);
-    this._initializedAccounts.delete(accountId);
-    this._lastBellCount.delete(accountId);
+    this._clearAccountState(accountId);
     if (this._wsTriggerTimers.has(accountId)) {
       clearTimeout(this._wsTriggerTimers.get(accountId));
       this._wsTriggerTimers.delete(accountId);
@@ -304,24 +342,38 @@ export class RealtimeWatcher {
     });
   }
 
-  async _watchAccount(accountId, settings) {
+  async _watchAccount(accountId, settings, runGen = this._runGen) {
     let entry;
     try {
       const wasActive = this.browserManager.isPersistentActive(accountId);
       entry = await this.browserManager.ensurePersistentContext(accountId, {
         headless: Boolean(settings.headless),
         onClose: () => {
-          this._initializedAccounts.delete(accountId);
-          this._lastBellCount.delete(accountId);
+          this._clearAccountState(accountId);
         },
       });
+      if (this._isAborted(runGen)) {
+        await this.browserManager.closePersistentContext(accountId);
+        this._clearAccountState(accountId);
+        return;
+      }
       if (!wasActive || !this._initializedAccounts.has(accountId)) {
         const curUrl = entry.watcherPage.url?.() || '';
         if (!curUrl || curUrl === 'about:blank' || !curUrl.startsWith(this.homeUrl.replace(/\/$/, ''))) {
           await entry.watcherPage.goto(this.homeUrl, { waitUntil: 'domcontentloaded' });
           await entry.watcherPage.waitForTimeout?.(1500);
         }
+        if (this._isAborted(runGen)) {
+          await this.browserManager.closePersistentContext(accountId);
+          this._clearAccountState(accountId);
+          return;
+        }
         await assertAuthenticated(entry.watcherPage);
+        if (this._isAborted(runGen)) {
+          await this.browserManager.closePersistentContext(accountId);
+          this._clearAccountState(accountId);
+          return;
+        }
         this._attachNetworkListener(accountId, entry.watcherPage);
         this._initializedAccounts.add(accountId);
         const acc = this.store.getAccount(accountId);

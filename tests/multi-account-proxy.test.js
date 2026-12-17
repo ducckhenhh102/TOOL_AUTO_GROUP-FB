@@ -1273,3 +1273,285 @@ test('RealtimeWatcher staggers multi-account startup, isolates ProxyError in _wa
     await bm.closeAll();
   }
 });
+
+function createWatcherMockContext() {
+  let closed = false;
+  const watcherPage = {
+    setDefaultTimeout: () => {},
+    goto: async () => {},
+    reload: async () => {},
+    waitForSelector: async () => {},
+    url: () => 'https://www.facebook.com/notifications',
+    isClosed: () => closed,
+    on: () => {},
+    waitForTimeout: async () => {},
+    keyboard: { press: async () => {} },
+    locator: () => ({
+      first: () => ({ isVisible: async () => false }),
+      count: async () => 0,
+      innerText: async () => 'Thông báo',
+    }),
+    evaluate: async (fn) => (String(fn).includes('titleCount') ? { toasts: [], bellCount: 0, titleCount: 0 } : []),
+  };
+  return {
+    pages: () => [watcherPage],
+    newPage: async () => ({
+      setDefaultTimeout: () => {},
+      goto: async () => {},
+      close: async () => {},
+    }),
+    on: () => {},
+    close: async () => {
+      closed = true;
+    },
+  };
+}
+
+test('RealtimeWatcher.stop() while syncOnce() awaits startupStaggerMs aborts launching remaining accounts', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-rt-stop-stagger-'));
+  const store = new Store(dir);
+  await store.init();
+  store.updateSettings({
+    realtimeComments: true,
+    headless: true,
+    activeHoursStart: '00:00',
+    activeHoursEnd: '23:59',
+  });
+  store.upsertAccount({
+    id: 'acc-1',
+    name: 'Nick 1',
+    status: 'READY',
+    network: { mode: 'proxy', protocol: 'http', host: '10.60.0.1', port: 8080 },
+  });
+  store.upsertAccount({
+    id: 'acc-2',
+    name: 'Nick 2',
+    status: 'READY',
+    network: { mode: 'proxy', protocol: 'http', host: '10.60.0.2', port: 8080 },
+  });
+
+  const bm = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    checkIpFn: async (netCfg) => ({
+      ok: true,
+      ip: netCfg.host === '10.60.0.1' ? '203.0.113.11' : '203.0.113.12',
+      latencyMs: 5,
+    }),
+    launchPersistentContext: async () => createWatcherMockContext(),
+  });
+
+  const ensureCalls = [];
+  const origEnsure = bm.ensurePersistentContext.bind(bm);
+  bm.ensurePersistentContext = async (accountId, opts) => {
+    ensureCalls.push(accountId);
+    return origEnsure(accountId, opts);
+  };
+
+  let releaseStagger;
+  const staggerGate = new Promise((r) => (releaseStagger = r));
+  let enteredStagger;
+  const enteredStaggerPromise = new Promise((r) => (enteredStagger = r));
+
+  const watcher = new RealtimeWatcher({
+    store,
+    browserManager: bm,
+    workflows: {},
+    startupStaggerMs: 2000,
+    sleep: async () => {
+      enteredStagger();
+      await staggerGate;
+    },
+  });
+
+  try {
+    const syncPromise = watcher.syncOnce();
+    await enteredStaggerPromise;
+    assert.deepEqual(ensureCalls, ['acc-1']);
+
+    const stopPromise = watcher.stop();
+    releaseStagger();
+    await Promise.all([syncPromise, stopPromise]);
+
+    assert.deepEqual(ensureCalls, ['acc-1']);
+    assert.equal(bm.isPersistentActive('acc-1'), false);
+    assert.equal(bm.isPersistentActive('acc-2'), false);
+    assert.equal(watcher.isListening('acc-1'), false);
+    assert.equal(watcher.isListening('acc-2'), false);
+  } finally {
+    await watcher.stop();
+    await bm.closeAll();
+  }
+
+  // Also verify stop() during in-flight ensurePersistentContext closes the newly created context immediately
+  let releaseInFlight;
+  const inFlightGate = new Promise((r) => (releaseInFlight = r));
+  let enteredInFlight;
+  const enteredInFlightPromise = new Promise((r) => (enteredInFlight = r));
+  let inFlightCtxClosed = false;
+
+  const bmInFlight = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    checkIpFn: async () => ({ ok: true, ip: '203.0.113.15', latencyMs: 5 }),
+    launchPersistentContext: async () => {
+      enteredInFlight();
+      await inFlightGate;
+      const ctx = createWatcherMockContext();
+      const origClose = ctx.close;
+      ctx.close = async () => {
+        inFlightCtxClosed = true;
+        return origClose();
+      };
+      return ctx;
+    },
+  });
+
+  const watcherInFlight = new RealtimeWatcher({
+    store,
+    browserManager: bmInFlight,
+    workflows: {},
+    startupStaggerMs: 0,
+    sleep: async () => {},
+  });
+
+  try {
+    const syncInFlight = watcherInFlight.syncOnce();
+    await enteredInFlightPromise;
+    const stopInFlight = watcherInFlight.stop();
+    releaseInFlight();
+    await Promise.all([syncInFlight, stopInFlight]);
+
+    assert.equal(inFlightCtxClosed, true);
+    assert.equal(bmInFlight.isPersistentActive('acc-1'), false);
+    assert.equal(bmInFlight.isPersistentActive('acc-2'), false);
+    assert.equal(watcherInFlight.isListening('acc-1'), false);
+  } finally {
+    await watcherInFlight.stop();
+    await bmInFlight.closeAll();
+  }
+});
+
+test('RealtimeWatcher re-checks masterPaused and account eligibility after startupStaggerMs sleep', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-rt-pause-stagger-'));
+  const store = new Store(dir);
+  await store.init();
+  store.updateSettings({
+    realtimeComments: true,
+    headless: true,
+    activeHoursStart: '00:00',
+    activeHoursEnd: '23:59',
+  });
+  store.upsertAccount({
+    id: 'acc-1',
+    name: 'Nick 1',
+    status: 'READY',
+    network: { mode: 'proxy', protocol: 'http', host: '10.61.0.1', port: 8080 },
+  });
+  store.upsertAccount({
+    id: 'acc-2',
+    name: 'Nick 2',
+    status: 'READY',
+    network: { mode: 'proxy', protocol: 'http', host: '10.61.0.2', port: 8080 },
+  });
+  store.upsertAccount({
+    id: 'acc-3',
+    name: 'Nick 3',
+    status: 'READY',
+    network: { mode: 'proxy', protocol: 'http', host: '10.61.0.3', port: 8080 },
+  });
+
+  const bm = new BrowserManager({
+    profilesDir: store.profilesDir,
+    store,
+    checkIpFn: async (netCfg) => ({
+      ok: true,
+      ip: `203.0.113.${netCfg.host.split('.').pop()}`,
+      latencyMs: 5,
+    }),
+    launchPersistentContext: async () => createWatcherMockContext(),
+  });
+
+  const ensureCalls = [];
+  const origEnsure = bm.ensurePersistentContext.bind(bm);
+  bm.ensurePersistentContext = async (accountId, opts) => {
+    ensureCalls.push(accountId);
+    return origEnsure(accountId, opts);
+  };
+
+  let sleepCount = 0;
+  let releaseFirstStagger;
+  const firstStaggerGate = new Promise((r) => (releaseFirstStagger = r));
+  let enteredFirstStagger;
+  const enteredFirstStaggerPromise = new Promise((r) => (enteredFirstStagger = r));
+
+  const watcher1 = new RealtimeWatcher({
+    store,
+    browserManager: bm,
+    workflows: {},
+    startupStaggerMs: 2000,
+    sleep: async () => {
+      sleepCount += 1;
+      if (sleepCount === 1) {
+        enteredFirstStagger();
+        await firstStaggerGate;
+      }
+    },
+  });
+
+  try {
+    // 1. Disabling acc-2 during stagger skips acc-2 without calling ensurePersistentContext, while acc-3 still launches
+    const sync1 = watcher1.syncOnce();
+    await enteredFirstStaggerPromise;
+    assert.deepEqual(ensureCalls, ['acc-1']);
+
+    store.upsertAccount({ id: 'acc-2', enabled: false });
+    releaseFirstStagger();
+    await sync1;
+
+    assert.deepEqual(ensureCalls, ['acc-1', 'acc-3']);
+    assert.equal(bm.isPersistentActive('acc-2'), false);
+    assert.equal(watcher1.isListening('acc-1'), true);
+    assert.equal(watcher1.isListening('acc-3'), true);
+  } finally {
+    await watcher1.stop();
+    await bm.closeAll();
+  }
+
+  // 2. Setting masterPaused: true during stagger aborts launching acc-2
+  ensureCalls.length = 0;
+  store.upsertAccount({ id: 'acc-2', enabled: true });
+
+  let releasePauseStagger;
+  const pauseStaggerGate = new Promise((r) => (releasePauseStagger = r));
+  let enteredPauseStagger;
+  const enteredPauseStaggerPromise = new Promise((r) => (enteredPauseStagger = r));
+
+  const watcher2 = new RealtimeWatcher({
+    store,
+    browserManager: bm,
+    workflows: {},
+    startupStaggerMs: 2000,
+    sleep: async () => {
+      enteredPauseStagger();
+      await pauseStaggerGate;
+    },
+  });
+
+  try {
+    const sync2 = watcher2.syncOnce();
+    await enteredPauseStaggerPromise;
+    assert.deepEqual(ensureCalls, ['acc-1']);
+
+    store.updateSettings({ masterPaused: true });
+    releasePauseStagger();
+    await sync2;
+
+    assert.deepEqual(ensureCalls, ['acc-1']);
+    assert.equal(bm.isPersistentActive('acc-2'), false);
+    assert.equal(bm.isPersistentActive('acc-3'), false);
+  } finally {
+    await watcher2.stop();
+    await bm.closeAll();
+  }
+});
