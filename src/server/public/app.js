@@ -1690,15 +1690,25 @@ if (dropzoneEl) {
 }
 
 document.getElementById('tpl-images-input').onchange = async (e) => {
-  await handleDraftImageUpload(e.target.files);
+  try {
+    await handleDraftImageUpload(e.target.files);
+  } finally {
+    e.target.value = '';
+  }
 };
 
 document.getElementById('tpl-existing-image-input').onchange = async (e) => {
   const id = addingImageTemplateId;
   addingImageTemplateId = null;
-  if (!id) return;
+  if (!id) {
+    e.target.value = '';
+    return;
+  }
   const tpl = state?.templates?.find((t) => t.id === id);
-  if (!tpl) return;
+  if (!tpl) {
+    e.target.value = '';
+    return;
+  }
   try {
     const added = await uploadImageFiles(e.target.files);
     if (added.length > 0) {
@@ -1708,6 +1718,8 @@ document.getElementById('tpl-existing-image-input').onchange = async (e) => {
     }
   } catch (err) {
     showToast(err.message);
+  } finally {
+    e.target.value = '';
   }
 };
 
