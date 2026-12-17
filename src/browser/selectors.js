@@ -31,6 +31,18 @@ export const FB_SELECTORS = {
     '[role="dialog"] [role="button"]:has-text("Post")',
     '[role="dialog"] button:has-text("Post")',
   ],
+  postPhotoButton: [
+    '[role="dialog"] [aria-label*="Ảnh/video"]',
+    '[role="dialog"] [aria-label*="Photo/video"]',
+    '[role="dialog"] [aria-label*="Thêm ảnh"]',
+    '[role="dialog"] [aria-label*="Add photos"]',
+  ],
+  commentPhotoButton: [
+    '[aria-label*="Đính kèm một ảnh"]',
+    '[aria-label*="Đính kèm ảnh"]',
+    '[aria-label*="Attach a photo"]',
+    '[aria-label*="Chèn ảnh"]',
+  ],
   pendingApprovalRe: /chờ quản trị viên phê duyệt|đang chờ phê duyệt|pending admin approval|pending approval|awaiting approval/i,
   commentFilterButton: [
     '[role="button"]:has-text("Phù hợp nhất")',

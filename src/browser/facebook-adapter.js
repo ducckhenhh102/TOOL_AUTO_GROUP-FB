@@ -147,7 +147,89 @@ export class FacebookAdapter {
     }
   }
 
-  async postDiscussionToGroup(page, groupUrl, text) {
+  async _attachPostImages(page, imagePaths) {
+    if (!Array.isArray(imagePaths) || imagePaths.length === 0) return;
+    const dialog = page.locator('[role="dialog"]').first();
+    let attached = false;
+
+    const directInput = dialog.locator('input[type="file"][accept*="image"], input[type="file"]').first();
+    if ((await directInput.count().catch(() => 0)) > 0) {
+      await directInput.setInputFiles(imagePaths);
+      attached = true;
+    } else {
+      const photoBtn = await firstVisible(page, FB_SELECTORS.postPhotoButton, 2000);
+      if (photoBtn) {
+        const [chooser] = await Promise.all([
+          page.waitForEvent('filechooser', { timeout: 3500 }).catch(() => null),
+          photoBtn.click().catch(() => {}),
+        ]);
+        if (chooser) {
+          await chooser.setFiles(imagePaths);
+          attached = true;
+        } else {
+          await page.waitForTimeout(400);
+          const lateInput = dialog.locator('input[type="file"][accept*="image"], input[type="file"]').first();
+          if ((await lateInput.count().catch(() => 0)) > 0) {
+            await lateInput.setInputFiles(imagePaths);
+            attached = true;
+          }
+        }
+      }
+    }
+
+    if (attached) {
+      await dialog
+        .locator('img[src^="blob:"], img[src*="scontent"], [aria-label*="Xóa"], [aria-label*="Gỡ"], [aria-label*="Remove"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: isLocalFixture(page) ? 1500 : 12_000 })
+        .catch(() => {});
+      await humanPause(page, 1200, 2600);
+    }
+  }
+
+  async _attachCommentImage(page, box, imagePath) {
+    if (!imagePath) return false;
+    const form = box.locator('xpath=ancestor::form[1]');
+    const container = (await form.count().catch(() => 0)) > 0 ? form.first() : box.locator('xpath=ancestor::div[3]').first();
+    let attached = false;
+
+    const directInput = container.locator('input[type="file"][accept*="image"], input[type="file"]').first();
+    if ((await directInput.count().catch(() => 0)) > 0) {
+      await directInput.setInputFiles(imagePath);
+      attached = true;
+    } else {
+      const photoBtn = await firstVisible(container, FB_SELECTORS.commentPhotoButton, 1500);
+      if (photoBtn) {
+        const [chooser] = await Promise.all([
+          page.waitForEvent('filechooser', { timeout: 3500 }).catch(() => null),
+          photoBtn.click().catch(() => {}),
+        ]);
+        if (chooser) {
+          await chooser.setFiles(imagePath);
+          attached = true;
+        } else {
+          await page.waitForTimeout(400);
+          const lateInput = container.locator('input[type="file"]').first();
+          if ((await lateInput.count().catch(() => 0)) > 0) {
+            await lateInput.setInputFiles(imagePath);
+            attached = true;
+          }
+        }
+      }
+    }
+
+    if (attached) {
+      await container
+        .locator('img[src^="blob:"], img[src*="scontent"], [aria-label*="Gỡ"], [aria-label*="Remove"]')
+        .first()
+        .waitFor({ state: 'visible', timeout: isLocalFixture(page) ? 1500 : 10_000 })
+        .catch(() => {});
+      await humanPause(page, 1000, 2200);
+    }
+    return attached;
+  }
+
+  async postDiscussionToGroup(page, groupUrl, text, { imagePaths = [] } = {}) {
     let capturedPostUrl = '';
     const onResponse = async (res) => {
       try {
@@ -195,8 +277,14 @@ export class FacebookAdapter {
       if (!textbox) {
         throw new Error('Không mở được ô nhập nội dung bài viết');
       }
-      await humanType(page, textbox, text);
-      await humanPause(page, 800, 1800);
+      if (String(text || '').trim()) {
+        await humanType(page, textbox, text);
+        await humanPause(page, 600, 1400);
+      }
+      if (imagePaths.length > 0) {
+        await this._attachPostImages(page, imagePaths);
+      }
+      await humanPause(page, 500, 1200);
 
       const submitBtn = await firstVisible(page, FB_SELECTORS.postSubmitButton, 3000);
       if (!submitBtn) {
@@ -393,7 +481,7 @@ export class FacebookAdapter {
     });
   }
 
-  async replyToComment(page, postUrl, targetComment, replyText, { fast = false, alreadyOnPage = false } = {}) {
+  async replyToComment(page, postUrl, targetComment, replyText, { fast = false, alreadyOnPage = false, imagePaths = [] } = {}) {
     if (!alreadyOnPage && !page.url().includes(postUrl)) {
       await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
       if (isLocalFixture(page)) {
@@ -457,7 +545,14 @@ export class FacebookAdapter {
 
       await box.waitFor({ state: 'visible', timeout: 2500 });
       await humanPause(page, 800, 1800);
-      await humanType(page, box, replyText);
+      if (imagePaths.length > 0) {
+        await this._attachCommentImage(page, box, imagePaths[0]);
+      }
+      if (String(replyText || '').trim()) {
+        await humanType(page, box, replyText);
+      } else {
+        await box.click();
+      }
       await humanPause(page, 450, 1000);
 
       const sendBtn = art.locator('button:has-text("Gửi"), button:has-text("Send"), [aria-label="Gửi"]').first();
@@ -473,7 +568,7 @@ export class FacebookAdapter {
     return false;
   }
 
-  async bumpPost(page, postUrl, bumpText) {
+  async bumpPost(page, postUrl, bumpText, { imagePaths = [] } = {}) {
     await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(isLocalFixture(page) ? 300 : 3000);
     await assertAuthenticated(page);
@@ -483,7 +578,14 @@ export class FacebookAdapter {
     if (!box) return false;
 
     await humanPause(page, 800, 1800);
-    await humanType(page, box, bumpText);
+    if (imagePaths.length > 0) {
+      await this._attachCommentImage(page, box, imagePaths[0]);
+    }
+    if (String(bumpText || '').trim()) {
+      await humanType(page, box, bumpText);
+    } else {
+      await box.click();
+    }
     await humanPause(page, 600, 1300);
 
     const sendBtn = page

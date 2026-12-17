@@ -120,6 +120,7 @@ export class Store extends EventEmitter {
     super();
     this.dataDir = dataDir;
     this.profilesDir = path.join(dataDir, 'profiles');
+    this.mediaDir = path.join(dataDir, 'media');
     this.dbPath = path.join(dataDir, 'db.json');
     this.bakPath = path.join(dataDir, 'db.json.bak');
     this.tmpPath = path.join(dataDir, 'db.json.tmp');
@@ -131,6 +132,7 @@ export class Store extends EventEmitter {
   async init() {
     await fs.mkdir(this.dataDir, { recursive: true });
     await fs.mkdir(this.profilesDir, { recursive: true });
+    await fs.mkdir(this.mediaDir, { recursive: true });
 
     let loaded = null;
     for (const candidate of [this.dbPath, this.bakPath]) {
@@ -472,28 +474,46 @@ export class Store extends EventEmitter {
 
   listTemplates(type) {
     const list = type ? this.data.templates.filter((t) => t.type === type) : this.data.templates;
-    return list.map((t) => ({ ...t }));
+    return list.map((t) => ({ ...t, images: Array.isArray(t.images) ? [...t.images] : [] }));
   }
 
-  addTemplate({ type, text, enabled = true }) {
+  _sanitizeImageList(images) {
+    if (!Array.isArray(images)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const raw of images) {
+      const name = path.basename(String(raw || '').trim());
+      if (!name || !/^[a-zA-Z0-9._-]+$/.test(name) || seen.has(name)) continue;
+      seen.add(name);
+      out.push(name);
+    }
+    return out;
+  }
+
+  addTemplate({ type, text = '', images = [], enabled = true }) {
     const tpl = {
       id: `tpl_${crypto.randomUUID().slice(0, 8)}`,
       type,
       text: String(text || ''),
+      images: this._sanitizeImageList(images),
       enabled: enabled !== false,
       createdAt: Date.now(),
     };
     this.data.templates.push(tpl);
     this._emitState();
-    return { ...tpl };
+    return { ...tpl, images: [...tpl.images] };
   }
 
   updateTemplate(id, patch) {
     const idx = this.data.templates.findIndex((t) => t.id === id);
     if (idx === -1) return null;
-    this.data.templates[idx] = { ...this.data.templates[idx], ...patch };
+    const next = { ...this.data.templates[idx], ...patch };
+    if (patch.images !== undefined) {
+      next.images = this._sanitizeImageList(patch.images);
+    }
+    this.data.templates[idx] = next;
     this._emitState();
-    return { ...this.data.templates[idx] };
+    return { ...next, images: Array.isArray(next.images) ? [...next.images] : [] };
   }
 
   deleteTemplate(id) {

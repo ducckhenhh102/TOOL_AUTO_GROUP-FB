@@ -208,14 +208,23 @@
             <div class="field" style="max-width:340px;">
               <label>Loại mẫu nội dung</label>
               <select id="tpl-type">
-                <option value="post">Mẫu bài đăng (chỉ chữ)</option>
-                <option value="reply">Mẫu trả lời khách (nhắn SĐT)</option>
-                <option value="bump">Mẫu bình luận đẩy bài cũ</option>
+                <option value="post">Mẫu bài đăng (chữ / ảnh)</option>
+                <option value="reply">Mẫu trả lời khách (SĐT / ảnh)</option>
+                <option value="bump">Mẫu bình luận đẩy bài cũ (chữ / ảnh)</option>
               </select>
             </div>
             <div class="field">
-              <label>Nội dung mẫu</label>
-              <textarea id="tpl-text" rows="3" placeholder="Ví dụ: {Chào|Xin chào} {anh/chị|bạn}, vui lòng liên hệ SĐT 0909... để em hỗ trợ ngay nhé!" required></textarea>
+              <label>Nội dung chữ (có thể để trống nếu chỉ gửi ảnh)</label>
+              <textarea id="tpl-text" rows="3" placeholder="Ví dụ: {Chào|Xin chào} {anh/chị|bạn}, vui lòng liên hệ SĐT 0909... để em hỗ trợ ngay nhé!"></textarea>
+            </div>
+            <div class="field">
+              <label>Ảnh đính kèm (tùy chọn)</label>
+              <div class="actions-row">
+                <input type="file" id="tpl-images-input" accept="image/*" multiple class="hidden" />
+                <button type="button" class="btn btn-outline btn-sm" id="btn-pick-tpl-images">+ Chọn ảnh từ máy</button>
+                <span class="help-text">Bài đăng hỗ trợ nhiều ảnh; trả lời/đẩy bài tự chọn 1 ảnh mỗi lần (xoay vòng nếu chọn nhiều ảnh).</span>
+              </div>
+              <div id="tpl-draft-thumbs" class="thumb-grid"></div>
             </div>
             <div class="actions-row">
               <button type="submit" class="btn btn-primary">Lưu mẫu mới</button>
@@ -224,6 +233,7 @@
             <div id="spintax-preview" class="preview-box hidden"></div>
           </form>
         </div>
+        <input type="file" id="tpl-existing-image-input" accept="image/*" multiple class="hidden" />
         <div id="templates-sections" class="stack-gap"></div>
       </section>
 

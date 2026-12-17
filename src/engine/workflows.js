@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { getLocalDateKey, isWithinActiveHours, normalizeGroupUrl } from '../core/normalize.js';
 import {
   hasQuota,
@@ -105,6 +107,27 @@ export class WorkflowRunner {
     });
   }
 
+  async _resolveTemplateImages(images, { single = false } = {}) {
+    if (!Array.isArray(images) || images.length === 0 || !this.store.mediaDir) return [];
+    const valid = [];
+    for (const name of images) {
+      const safe = path.basename(String(name || '').trim());
+      if (!safe) continue;
+      const fullPath = path.join(this.store.mediaDir, safe);
+      try {
+        await fs.access(fullPath);
+        valid.push(fullPath);
+      } catch {
+        // skip missing image file
+      }
+    }
+    if (single && valid.length > 1) {
+      const idx = Math.min(valid.length - 1, Math.floor(this.rng() * valid.length));
+      return [valid[idx]];
+    }
+    return single ? valid.slice(0, 1) : valid;
+  }
+
   async _waitAccountStagger(accountId, flow, staggerMs) {
     if (staggerMs <= 0) return true;
     this.store.addLog({
@@ -186,11 +209,12 @@ export class WorkflowRunner {
                 const picked = pickTemplate(this.store.listTemplates('post'), this.store.getLastUsedTemplateId('post'), this.rng);
                 if (!picked) break;
                 this.store.markTemplateUsed('post', picked.id);
+                const imagePaths = await this._resolveTemplateImages(picked.images, { single: false });
 
                 this._inFlightPostKeys.add(lockKey);
                 let result;
                 try {
-                  result = await this.adapter.postDiscussionToGroup(page, grp.url, picked.renderedText);
+                  result = await this.adapter.postDiscussionToGroup(page, grp.url, picked.renderedText, { imagePaths });
                 } finally {
                   this._inFlightPostKeys.delete(lockKey);
                 }
@@ -432,10 +456,12 @@ export class WorkflowRunner {
                   const picked = pickTemplate(this.store.listTemplates('reply'), this.store.getLastUsedTemplateId('reply'), this.rng);
                   if (!picked) break;
                   this.store.markTemplateUsed('reply', picked.id);
+                  const imagePaths = await this._resolveTemplateImages(picked.images, { single: true });
 
                   const ok = await this.adapter.replyToComment(page, scanUrl, c, picked.renderedText, {
                     fast: true,
                     alreadyOnPage: true,
+                    imagePaths,
                   });
                   if (ok) {
                     currentReplyCount += 1;
@@ -557,9 +583,11 @@ export class WorkflowRunner {
             const picked = pickTemplate(this.store.listTemplates('reply'), this.store.getLastUsedTemplateId('reply'), this.rng);
             if (!picked) break;
             this.store.markTemplateUsed('reply', picked.id);
+            const imagePaths = await this._resolveTemplateImages(picked.images, { single: true });
 
             const ok = await this.adapter.replyToComment(page, notif.href, c, picked.renderedText, {
               alreadyOnPage: true,
+              imagePaths,
             });
             if (ok) {
               currentReplyCount += 1;
@@ -646,8 +674,9 @@ export class WorkflowRunner {
                 const picked = pickTemplate(this.store.listTemplates('bump'), this.store.getLastUsedTemplateId('bump'), this.rng);
                 if (!picked) break;
                 this.store.markTemplateUsed('bump', picked.id);
+                const imagePaths = await this._resolveTemplateImages(picked.images, { single: true });
 
-                const ok = await this.adapter.bumpPost(page, post.postUrl, picked.renderedText);
+                const ok = await this.adapter.bumpPost(page, post.postUrl, picked.renderedText, { imagePaths });
                 if (ok) {
                   this.store.markGroupBumped(grp.id, dateKey);
                   this.store.incrementDailyStat(acc.id, 'bump', dateKey);

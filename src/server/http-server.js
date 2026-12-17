@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -14,7 +15,14 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
 };
+
+const DATA_URL_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i;
 
 const SAFE_ACCOUNT_FIELDS = ['name', 'enabled', 'fbProfileName', 'fbProfileUrl', 'status', 'statusNote'];
 
@@ -107,12 +115,12 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-async function readBody(req) {
+async function readBody(req, maxBytes = 1_048_576) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > 1_048_576) throw new Error('Payload quá lớn (> 1MB)');
+    if (total > maxBytes) throw new Error(`Payload quá lớn (> ${Math.round(maxBytes / 1_048_576)}MB)`);
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString('utf8').trim();
@@ -442,6 +450,53 @@ export function createHttpServer({
         if (method === 'DELETE') return sendJson(res, 200, { ok: store.deleteGroup(id) });
       }
 
+      // Media upload & serving
+      if (method === 'POST' && pathname === '/api/media/upload') {
+        const body = await readBody(req, 15 * 1_048_576);
+        const match = String(body.dataUrl || '').match(DATA_URL_IMAGE_RE);
+        if (!match) {
+          return sendJson(res, 400, { error: 'Chỉ hỗ trợ file ảnh PNG, JPG, WEBP hoặc GIF.' });
+        }
+        const rawExt = match[1].toLowerCase();
+        const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+        const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+        if (buf.length === 0 || buf.length > 10 * 1_048_576) {
+          return sendJson(res, 400, { error: 'Ảnh vượt quá giới hạn 10MB hoặc file rỗng.' });
+        }
+        const filename = `img_${crypto.randomUUID().slice(0, 12)}.${ext}`;
+        await fs.mkdir(store.mediaDir, { recursive: true });
+        await fs.writeFile(path.join(store.mediaDir, filename), buf);
+        return sendJson(res, 201, { filename, url: `/api/media/${filename}` });
+      }
+      const mediaMatch = pathname.match(/^\/api\/media\/([^/]+)$/);
+      if (mediaMatch) {
+        const rawName = decodeURIComponent(mediaMatch[1]);
+        if (!/^[a-zA-Z0-9._-]+$/.test(rawName) || rawName.includes('..') || rawName.includes('/') || rawName.includes('\\')) {
+          return sendJson(res, 400, { error: 'Tên file không hợp lệ' });
+        }
+        const filePath = path.resolve(store.mediaDir, rawName);
+        if (!filePath.startsWith(path.resolve(store.mediaDir))) {
+          return sendJson(res, 400, { error: 'Đường dẫn không hợp lệ' });
+        }
+        if (method === 'GET') {
+          try {
+            const content = await fs.readFile(filePath);
+            const ext = path.extname(filePath).toLowerCase();
+            res.writeHead(200, {
+              'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+              'Cache-Control': 'public, max-age=3600',
+            });
+            return res.end(content);
+          } catch {
+            return sendJson(res, 404, { error: 'Không tìm thấy ảnh' });
+          }
+        }
+        if (method === 'DELETE') {
+          await fs.unlink(filePath).catch(() => {});
+          return sendJson(res, 200, { ok: true });
+        }
+      }
+
       // Templates
       if (method === 'POST' && pathname === '/api/templates/preview') {
         const body = await readBody(req);
@@ -449,7 +504,11 @@ export function createHttpServer({
       }
       if (method === 'POST' && pathname === '/api/templates') {
         const body = await readBody(req);
-        if (!body.text || !body.type) return sendJson(res, 400, { error: 'Thiếu loại mẫu hoặc nội dung' });
+        const hasText = Boolean(String(body.text || '').trim());
+        const hasImages = Array.isArray(body.images) && body.images.length > 0;
+        if (!body.type || (!hasText && !hasImages)) {
+          return sendJson(res, 400, { error: 'Vui lòng nhập nội dung chữ hoặc chọn ít nhất 1 ảnh' });
+        }
         return sendJson(res, 201, store.addTemplate(body));
       }
       const tplMatch = pathname.match(/^\/api\/templates\/([^/]+)$/);

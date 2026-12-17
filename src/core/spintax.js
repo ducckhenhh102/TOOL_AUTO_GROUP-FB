@@ -28,15 +28,22 @@ export function renderSpintax(template, rng = Math.random) {
  * @returns {{ id: string, renderedText: string } | null}
  */
 export function pickTemplate(templates, lastUsedId = null, rng = Math.random) {
-  const enabled = (templates || []).filter((t) => t && t.enabled !== false && String(t.text || '').trim().length > 0);
+  const enabled = (templates || []).filter(
+    (t) =>
+      t &&
+      t.enabled !== false &&
+      (String(t.text || '').trim().length > 0 || (Array.isArray(t.images) && t.images.length > 0))
+  );
   if (enabled.length === 0) return null;
 
   const pool = enabled.length > 1 && lastUsedId ? enabled.filter((t) => t.id !== lastUsedId) : enabled;
   const chosenPool = pool.length > 0 ? pool : enabled;
   const idx = Math.min(chosenPool.length - 1, Math.floor(rng() * chosenPool.length));
   const picked = chosenPool[idx];
+  const images = Array.isArray(picked.images) ? picked.images.filter((f) => typeof f === 'string' && f.trim()) : [];
   return {
     id: picked.id,
-    renderedText: renderSpintax(picked.text, rng),
+    renderedText: renderSpintax(picked.text || '', rng),
+    ...(images.length > 0 ? { images } : {}),
   };
 }

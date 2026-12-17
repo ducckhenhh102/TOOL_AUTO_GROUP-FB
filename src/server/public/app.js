@@ -2,6 +2,8 @@ let state = null;
 let currentSlots = ['08:30', '14:00', '19:30'];
 let scannedGroups = [];
 let scannedSelected = new Set();
+let draftTemplateImages = [];
+let addingImageTemplateId = null;
 const openProxyEditors = new Set();
 const proxyDrafts = new Map();
 const checkingIpIds = new Set();
@@ -624,9 +626,9 @@ function renderGroups() {
 
 function renderTemplates() {
   const sections = [
-    ['post', 'Mẫu bài đăng (chỉ chữ)'],
-    ['reply', 'Mẫu trả lời bình luận khách (nhắn SĐT)'],
-    ['bump', 'Mẫu bình luận đẩy bài cũ'],
+    ['post', 'Mẫu bài đăng (chữ / ảnh)'],
+    ['reply', 'Mẫu trả lời bình luận khách (SĐT / ảnh)'],
+    ['bump', 'Mẫu bình luận đẩy bài cũ (chữ / ảnh)'],
   ];
   document.getElementById('templates-sections').innerHTML = sections
     .map(([type, title]) => {
@@ -641,16 +643,33 @@ function renderTemplates() {
           items.length === 0
             ? '<p class="muted">Chưa có mẫu nào.</p>'
             : items
-                .map(
-                  (t) => `
+                .map((t) => {
+                  const imgs = Array.isArray(t.images) ? t.images : [];
+                  const thumbsHtml =
+                    imgs.length > 0
+                      ? `<div class="thumb-grid">${imgs
+                          .map(
+                            (img) => `
+                          <div class="thumb-item">
+                            <img src="/api/media/${encodeURIComponent(img)}" alt="Ảnh đính kèm" />
+                            <button type="button" class="thumb-remove" data-id="${esc(t.id)}" data-img="${esc(img)}" onclick="removeTemplateImage(this.dataset.id, this.dataset.img)" title="Gỡ ảnh">×</button>
+                          </div>`
+                          )
+                          .join('')}</div>`
+                      : '';
+                  return `
               <div style="border-top:1px solid var(--border); padding:12px 0; display:flex; justify-content:space-between; align-items:flex-start; gap:14px;">
-                <div style="white-space:pre-wrap; flex:1;">${esc(t.text)}</div>
+                <div style="flex:1; min-width:0;">
+                  <div style="white-space:pre-wrap;">${t.text ? esc(t.text) : '<span class="muted">(Chỉ gửi ảnh)</span>'}</div>
+                  ${thumbsHtml}
+                </div>
                 <div class="actions-row">
+                  <button class="btn btn-outline btn-sm" data-id="${esc(t.id)}" onclick="pickImageForExistingTemplate(this.dataset.id)">+ Thêm ảnh</button>
                   <button class="btn btn-outline btn-sm" data-id="${esc(t.id)}" data-next="${!t.enabled ? '1' : '0'}" onclick="toggleTemplate(this.dataset.id, this.dataset.next === '1')">${t.enabled ? 'Đang bật' : 'Đang tắt'}</button>
                   <button class="btn btn-danger btn-sm" data-id="${esc(t.id)}" onclick="deleteTemplate(this.dataset.id)">Xóa</button>
                 </div>
-              </div>`
-                )
+              </div>`;
+                })
                 .join('')
         }
       </div>`;
@@ -1267,14 +1286,122 @@ document.getElementById('btn-preview-spintax').onclick = async () => {
   box.classList.remove('hidden');
 };
 
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Không đọc được file ảnh'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadImageFiles(fileList) {
+  const uploaded = [];
+  for (const file of Array.from(fileList || [])) {
+    const dataUrl = await readFileAsDataUrl(file);
+    const res = await api('/api/media/upload', 'POST', { filename: file.name, dataUrl });
+    if (res.filename) uploaded.push(res.filename);
+  }
+  return uploaded;
+}
+
+function renderDraftTemplateThumbs() {
+  const el = document.getElementById('tpl-draft-thumbs');
+  if (!el) return;
+  if (draftTemplateImages.length === 0) {
+    el.innerHTML = '';
+    return;
+  }
+  el.innerHTML = draftTemplateImages
+    .map(
+      (img) => `
+      <div class="thumb-item">
+        <img src="/api/media/${encodeURIComponent(img)}" alt="Ảnh mẫu" />
+        <button type="button" class="thumb-remove" data-img="${esc(img)}" onclick="removeDraftTemplateImage(this.dataset.img)" title="Gỡ ảnh">×</button>
+      </div>`
+    )
+    .join('');
+}
+
+window.removeDraftTemplateImage = (img) => {
+  draftTemplateImages = draftTemplateImages.filter((f) => f !== img);
+  renderDraftTemplateThumbs();
+};
+
+window.pickImageForExistingTemplate = (id) => {
+  addingImageTemplateId = id;
+  const input = document.getElementById('tpl-existing-image-input');
+  input.value = '';
+  input.click();
+};
+
+window.removeTemplateImage = async (id, img) => {
+  const tpl = state?.templates?.find((t) => t.id === id);
+  if (!tpl) return;
+  const nextImages = (tpl.images || []).filter((f) => f !== img);
+  if (!String(tpl.text || '').trim() && nextImages.length === 0) {
+    showToast('Mẫu chỉ có ảnh không thể gỡ hết ảnh cuối cùng — hãy xóa mẫu nếu không dùng nữa.');
+    return;
+  }
+  await api(`/api/templates/${encodeURIComponent(id)}`, 'PUT', { images: nextImages });
+  showToast('Đã gỡ ảnh khỏi mẫu');
+};
+
+document.getElementById('btn-pick-tpl-images').onclick = () => {
+  const input = document.getElementById('tpl-images-input');
+  input.value = '';
+  input.click();
+};
+
+document.getElementById('tpl-images-input').onchange = async (e) => {
+  try {
+    const added = await uploadImageFiles(e.target.files);
+    if (added.length > 0) {
+      draftTemplateImages = [...draftTemplateImages, ...added];
+      renderDraftTemplateThumbs();
+      showToast(`Đã tải lên ${added.length} ảnh`);
+    }
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+document.getElementById('tpl-existing-image-input').onchange = async (e) => {
+  const id = addingImageTemplateId;
+  addingImageTemplateId = null;
+  if (!id) return;
+  const tpl = state?.templates?.find((t) => t.id === id);
+  if (!tpl) return;
+  try {
+    const added = await uploadImageFiles(e.target.files);
+    if (added.length > 0) {
+      const nextImages = [...(tpl.images || []), ...added];
+      await api(`/api/templates/${encodeURIComponent(id)}`, 'PUT', { images: nextImages });
+      showToast(`Đã thêm ${added.length} ảnh vào mẫu`);
+    }
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
 document.getElementById('form-add-template').onsubmit = async (e) => {
   e.preventDefault();
   const type = document.getElementById('tpl-type').value;
   const text = document.getElementById('tpl-text').value;
-  await api('/api/templates', 'POST', { type, text });
-  document.getElementById('tpl-text').value = '';
-  document.getElementById('spintax-preview').classList.add('hidden');
-  showToast('Đã lưu mẫu nội dung');
+  if (!text.trim() && draftTemplateImages.length === 0) {
+    showToast('Vui lòng nhập nội dung chữ hoặc chọn ít nhất 1 ảnh');
+    return;
+  }
+  try {
+    await api('/api/templates', 'POST', { type, text, images: draftTemplateImages });
+    document.getElementById('tpl-text').value = '';
+    draftTemplateImages = [];
+    renderDraftTemplateThumbs();
+    document.getElementById('spintax-preview').classList.add('hidden');
+    showToast('Đã lưu mẫu nội dung');
+  } catch (err) {
+    showToast(err.message);
+  }
 };
 
 document.getElementById('form-add-post').onsubmit = async (e) => {
