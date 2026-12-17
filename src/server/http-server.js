@@ -1,8 +1,12 @@
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
+import { ProxyError } from '../browser/browser-manager.js';
+import { checkAccountIp, findNetworkConflicts, parseProxyInput } from '../core/network.js';
 import { getLocalDateKey, normalizeGroupUrl, parseBulkGroupUrls } from '../core/normalize.js';
 import { renderSpintax } from '../core/spintax.js';
+import { sanitizeAccountForClient } from '../storage/store.js';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -11,6 +15,92 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
 };
+
+const SAFE_ACCOUNT_FIELDS = ['name', 'enabled', 'fbProfileName', 'fbProfileUrl', 'status', 'statusNote'];
+
+function scrubSecrets(message, account) {
+  let out = String(message || '');
+  const password = account?.network?.password;
+  if (!password) return out;
+  const secrets = [password];
+  try {
+    secrets.push(encodeURIComponent(password));
+  } catch {
+    // ignore malformed URI sequence
+  }
+  if (account.network?.username !== undefined) {
+    secrets.push(Buffer.from(`${account.network.username || ''}:${password}`, 'utf8').toString('base64'));
+  }
+  for (const secret of secrets) {
+    if (secret && secret.length >= 4) {
+      out = out.split(secret).join('***');
+    }
+  }
+  return out;
+}
+
+function validateNetworkInput(network, { requirePairWhenProxy = false } = {}) {
+  if (!network || typeof network !== 'object' || Array.isArray(network)) {
+    return { ok: false, error: 'Cấu hình mạng không hợp lệ.' };
+  }
+  if (network.mode !== undefined && network.mode !== 'direct' && network.mode !== 'proxy') {
+    return { ok: false, error: 'Chế độ mạng không hợp lệ (chỉ hỗ trợ direct hoặc proxy).' };
+  }
+  if (network.mode === 'direct') {
+    return { ok: true };
+  }
+  if (network.protocol !== undefined && network.protocol !== '') {
+    const lower = String(network.protocol).trim().toLowerCase();
+    if (lower !== 'http' && lower !== 'https' && lower !== 'socks5') {
+      return { ok: false, error: 'Giao thức proxy không được hỗ trợ (chỉ hỗ trợ HTTP hoặc SOCKS5).' };
+    }
+  }
+  if (network.host !== undefined && network.host !== null && typeof network.host !== 'string') {
+    return { ok: false, error: 'Địa chỉ host proxy không hợp lệ.' };
+  }
+  const host = typeof network.host === 'string' ? network.host.trim() : '';
+  if (host && (/\s/.test(host) || /[/?#@]/.test(host) || (host.includes(':') && net.isIP(host) !== 6))) {
+    return { ok: false, error: 'Địa chỉ host proxy không hợp lệ.' };
+  }
+
+  const rawPort = network.port;
+  const isBlankPort = rawPort === undefined || rawPort === null || String(rawPort).trim() === '' || Number(rawPort) === 0;
+  if (!isBlankPort) {
+    const portStr = String(rawPort).trim();
+    const portNum = /^\d+$/.test(portStr) ? Number(portStr) : NaN;
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      return { ok: false, error: 'Cổng proxy không hợp lệ (cổng phải từ 1 đến 65535).' };
+    }
+  }
+
+  if (requirePairWhenProxy && network.mode === 'proxy') {
+    if ((host && isBlankPort) || (!host && !isBlankPort)) {
+      return { ok: false, error: 'Vui lòng nhập đầy đủ địa chỉ host và cổng proxy (1-65535).' };
+    }
+  }
+
+  return { ok: true };
+}
+
+function computeDuplicateGroupUrls(groups) {
+  const accountsByUrl = new Map();
+  for (const g of groups) {
+    if (!g || g.enabled === false || !g.accountId) continue;
+    const normUrl = normalizeGroupUrl(g.url);
+    if (!normUrl) continue;
+    let set = accountsByUrl.get(normUrl);
+    if (!set) {
+      set = new Set();
+      accountsByUrl.set(normUrl, set);
+    }
+    set.add(g.accountId);
+  }
+  const duplicates = [];
+  for (const [normUrl, set] of accountsByUrl.entries()) {
+    if (set.size >= 2) duplicates.push(normUrl);
+  }
+  return duplicates;
+}
 
 function sendJson(res, status, data) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -32,7 +122,16 @@ async function readBody(req) {
 /**
  * Creates the local REST + SSE + static dashboard HTTP server.
  */
-export function createHttpServer({ store, browserManager, adapter, queue, workflows, realtimeWatcher, publicDir }) {
+export function createHttpServer({
+  store,
+  browserManager,
+  adapter,
+  queue,
+  workflows,
+  realtimeWatcher,
+  publicDir,
+  checkIpFn = checkAccountIp,
+}) {
   const sseClients = new Set();
 
   const broadcast = (event, payload) => {
@@ -47,16 +146,20 @@ export function createHttpServer({ store, browserManager, adapter, queue, workfl
 
   function buildStatePayload() {
     const snap = store.getSnapshot();
+    const rawAccounts = store.listAccounts();
     const today = getLocalDateKey();
+    const duplicateGroupUrls = computeDuplicateGroupUrls(snap.groups);
     return {
       ...snap,
       today,
+      duplicateGroupUrls,
       accounts: snap.accounts.map((a) => ({
         ...a,
         busy: queue.isBusy(a.id),
         manualLogin: browserManager.isManualLoginActive(a.id),
         realtimeListening: realtimeWatcher ? realtimeWatcher.isListening(a.id) : false,
         todayStats: store.getDailyStats(a.id, today),
+        networkConflicts: findNetworkConflicts(rawAccounts, a.id, { includeTargetIfDisabled: true }),
       })),
     };
   }
@@ -86,24 +189,169 @@ export function createHttpServer({ store, browserManager, adapter, queue, workfl
       // Accounts
       if (method === 'POST' && pathname === '/api/accounts') {
         const body = await readBody(req);
-        const acc = store.upsertAccount({ name: body.name || 'Tài khoản Facebook' });
-        return sendJson(res, 201, acc);
+        const hasRawProxy = typeof body.rawProxy === 'string' && body.rawProxy.trim().length > 0;
+        let network;
+
+        if (hasRawProxy) {
+          const parsed = parseProxyInput(body.rawProxy, body.defaultProtocol || body.network?.protocol || 'http');
+          if (!parsed.ok) {
+            return sendJson(res, 400, { error: parsed.error });
+          }
+          network = { mode: 'proxy', ...parsed.proxy };
+        } else if (body.network !== undefined) {
+          const check = validateNetworkInput(body.network, { requirePairWhenProxy: true });
+          if (!check.ok) {
+            return sendJson(res, 400, { error: check.error });
+          }
+          network = body.network;
+        } else {
+          const hasDirect = store.listAccounts().some((a) => (a.network?.mode || 'direct') === 'direct');
+          network = hasDirect
+            ? { mode: 'proxy', protocol: 'http', host: '', port: 0, username: '', password: '' }
+            : { mode: 'direct' };
+        }
+
+        const acc = store.upsertAccount({
+          name: body.name || 'Tài khoản Facebook',
+          ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
+          network,
+        });
+        const conflicts = findNetworkConflicts(store.listAccounts(), acc.id, { includeTargetIfDisabled: true });
+        return sendJson(res, 201, { ...sanitizeAccountForClient(acc), conflicts });
       }
 
       const accMatch = pathname.match(/^\/api\/accounts\/([^/]+)(?:\/(.+))?$/);
       if (accMatch) {
         const [, id, sub] = accMatch;
         if (!sub && method === 'PUT') {
+          const existing = store.getAccount(id);
+          if (!existing) {
+            return sendJson(res, 404, { error: 'Không tìm thấy tài khoản' });
+          }
           const body = await readBody(req);
-          return sendJson(res, 200, store.upsertAccount({ id, ...body }));
+          const hasRawProxy = typeof body.rawProxy === 'string' && body.rawProxy.trim().length > 0;
+          const hasNetwork = body.network !== undefined;
+          let nextNetworkPatch = null;
+
+          if (hasRawProxy) {
+            const parsed = parseProxyInput(body.rawProxy, body.defaultProtocol || body.network?.protocol || 'http');
+            if (!parsed.ok) {
+              return sendJson(res, 400, { error: parsed.error });
+            }
+            nextNetworkPatch = { mode: 'proxy', ...parsed.proxy };
+          } else if (hasNetwork) {
+            const check = validateNetworkInput(body.network, { requirePairWhenProxy: false });
+            if (!check.ok) {
+              return sendJson(res, 400, { error: check.error });
+            }
+            nextNetworkPatch = body.network;
+          }
+
+          const safePatch = { id };
+          let hasSafeField = false;
+          for (const key of SAFE_ACCOUNT_FIELDS) {
+            if (body[key] !== undefined) {
+              safePatch[key] = key === 'enabled' ? Boolean(body[key]) : body[key];
+              hasSafeField = true;
+            }
+          }
+          if (hasSafeField) {
+            store.upsertAccount(safePatch);
+          }
+
+          if (nextNetworkPatch) {
+            const netResult = store.updateAccountNetwork(id, nextNetworkPatch);
+            if (netResult?.changed) {
+              await browserManager.resetAccountNetwork?.(id);
+              const accName = netResult.account.name || id;
+              const net = netResult.account.network;
+              const desc =
+                net.mode === 'direct'
+                  ? 'IP mạng nhà (trực tiếp)'
+                  : net.host && net.port
+                    ? `${net.protocol}://${net.host}:${net.port}`
+                    : 'proxy chưa đầy đủ';
+              store.addLog({
+                level: 'info',
+                accountId: id,
+                flow: 'network',
+                message: `Đã cập nhật cấu hình mạng cho "${accName}": ${desc}.`,
+              });
+            }
+          }
+
+          if (body.enabled === false) {
+            queue.clearAccount(id);
+            await browserManager.closePersistentContext?.(id);
+          }
+
+          const updatedAccount = store.getAccount(id);
+          const conflicts = findNetworkConflicts(store.listAccounts(), id, { includeTargetIfDisabled: true });
+          return sendJson(res, 200, { ...sanitizeAccountForClient(updatedAccount), conflicts });
         }
         if (!sub && method === 'DELETE') {
           queue.clearAccount(id);
+          await browserManager.resetAccountNetwork?.(id);
           return sendJson(res, 200, { ok: store.deleteAccount(id) });
+        }
+        if (sub === 'check-ip' && method === 'POST') {
+          const acc = store.getAccount(id);
+          if (!acc) {
+            return sendJson(res, 404, { error: 'Không tìm thấy tài khoản' });
+          }
+          const ipResult = await checkIpFn(acc.network);
+          const safeError = ipResult.ok ? '' : scrubSecrets(ipResult.message || 'Không thể kiểm tra IP', acc);
+          const updated = store.updateAccountIpCheck(id, {
+            ok: Boolean(ipResult.ok),
+            ip: ipResult.ip || '',
+            error: safeError,
+          });
+          const conflicts = findNetworkConflicts(store.listAccounts(), id, { includeTargetIfDisabled: true });
+          if (ipResult.ok) {
+            store.addLog({
+              level: 'info',
+              accountId: id,
+              flow: 'network',
+              message: `Kiểm tra IP "${acc.name}": ${ipResult.ip}`,
+            });
+          } else {
+            store.addLog({
+              level: 'warn',
+              accountId: id,
+              flow: 'network',
+              message: `Kiểm tra IP "${acc.name}" thất bại: ${safeError}`,
+            });
+          }
+          return sendJson(res, 200, {
+            ok: Boolean(ipResult.ok),
+            ip: ipResult.ip || '',
+            latencyMs: ipResult.latencyMs ?? 0,
+            error: safeError,
+            errorCode: ipResult.errorCode || '',
+            conflicts,
+            account: sanitizeAccountForClient(updated),
+          });
         }
         if (sub === 'login/open' && method === 'POST') {
           queue.clearAccount(id);
-          await browserManager.openManualLogin(id, () => broadcast('state', buildStatePayload()));
+          try {
+            await browserManager.openManualLogin(id, () => broadcast('state', buildStatePayload()));
+          } catch (err) {
+            if (
+              err instanceof ProxyError ||
+              err?.code === 'PROXY_ERROR' ||
+              err?.code === 'IP_CONFLICT' ||
+              err?.code === 'INVALID_PROXY'
+            ) {
+              const acc = store.getAccount(id);
+              return sendJson(res, 400, {
+                ok: false,
+                error: scrubSecrets(err.message, acc),
+                code: err.code,
+              });
+            }
+            throw err;
+          }
           store.addLog({ level: 'info', accountId: id, message: 'Đã mở Chrome để đăng nhập / xử lý xác minh thủ công.' });
           return sendJson(res, 200, { ok: true });
         }
@@ -119,7 +367,7 @@ export function createHttpServer({ store, browserManager, adapter, queue, workfl
               fbProfileUrl: check.fbProfileUrl || '',
             });
             store.addLog({ level: 'info', accountId: id, message: `Xác nhận đăng nhập thành công (${check.fbProfileName || 'OK'}).` });
-            return sendJson(res, 200, { ok: true, account: updated });
+            return sendJson(res, 200, { ok: true, account: sanitizeAccountForClient(updated) });
           }
           store.setAccountStatus(id, check.errorCode === 'CHECKPOINT' ? 'NEEDS_ATTENTION' : 'NOT_LOGGED_IN', check.message || '');
           return sendJson(res, 200, { ok: false, error: check.message });
@@ -134,7 +382,7 @@ export function createHttpServer({ store, browserManager, adapter, queue, workfl
               fbProfileName: check.fbProfileName || '',
               fbProfileUrl: check.fbProfileUrl || '',
             });
-            return sendJson(res, 200, { ok: true, account: updated });
+            return sendJson(res, 200, { ok: true, account: sanitizeAccountForClient(updated) });
           }
           if (check.errorCode === 'PROFILE_LOCKED') {
             return sendJson(res, 200, { ok: false, error: check.message });
