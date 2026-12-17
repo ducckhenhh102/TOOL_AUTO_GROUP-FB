@@ -73,6 +73,33 @@ function startFixtureServer() {
       return;
     }
 
+    if (url.pathname === '/groups/hidden-dialog-group') {
+      res.end(`
+        <html><body>
+          <!-- Background hidden Messenger/popup dialog with contenteditable textbox BEFORE the real composer -->
+          <div role="dialog" style="display:none">
+            <div role="textbox" contenteditable="true" aria-label="Tin nhắn ẩn"></div>
+            <button role="button">Đăng</button>
+          </div>
+          <div role="main">
+            <h1>Nhóm Có Dialog Ẩn Phía Trước</h1>
+            <div role="button" onclick="setTimeout(() => { document.getElementById('real-modal').style.display='block'; }, 120)">Bạn viết gì đi...</div>
+          </div>
+          <div id="real-modal" style="display:none" role="dialog">
+            <div role="textbox" contenteditable="true" aria-placeholder="Bạn viết gì đi..." data-lexical-editor="true"></div>
+            <button role="button" onclick="
+              const txt = document.querySelector('#real-modal [role=textbox]').innerText;
+              fetch('/api/submit-post', { method: 'POST', body: txt }).then(() => {
+                document.getElementById('feed').innerHTML = '<article><a href=\\'/groups/hidden-dialog-group/posts/888999\\'>Vừa xong</a><p>' + txt + '</p></article>';
+              });
+            ">Đăng</button>
+          </div>
+          <div id="feed"></div>
+        </body></html>
+      `);
+      return;
+    }
+
     if (url.pathname === '/groups/pending-group') {
       res.end(`
         <html><body>
@@ -213,6 +240,11 @@ test('FacebookAdapter handles checkpoint, Buy & Sell switch, pending approval, n
       assert.equal(disabledTabRes.status, 'TRACKED');
       assert.ok(disabledTabRes.postUrl.includes('/groups/disabled-tab-group/posts/555666'));
       assert.equal(state.lastPostedText, 'Đăng bài không bị kẹt tab Thảo luận');
+
+      const hiddenDlgRes = await adapter.postDiscussionToGroup(page, `${baseUrl}/groups/hidden-dialog-group`, 'Đăng bài khi có dialog ẩn trước đó');
+      assert.equal(hiddenDlgRes.status, 'TRACKED');
+      assert.ok(hiddenDlgRes.postUrl.includes('/groups/hidden-dialog-group/posts/888999'));
+      assert.equal(state.lastPostedText, 'Đăng bài khi có dialog ẩn trước đó');
 
       const pendingRes = await adapter.postDiscussionToGroup(page, `${baseUrl}/groups/pending-group`, 'Bài chờ duyệt');
       assert.equal(pendingRes.status, 'PENDING_APPROVAL');

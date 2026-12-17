@@ -4,17 +4,37 @@ import { CheckpointError } from './browser-manager.js';
 import { FB_SELECTORS } from './selectors.js';
 
 async function firstVisible(root, selectors, timeout = 2500) {
-  for (const sel of selectors) {
-    const loc = root.locator(sel).first();
-    try {
-      if (await loc.isVisible({ timeout })) {
-        return loc;
+  const deadline = Date.now() + Math.max(200, timeout);
+  const scanNow = async () => {
+    for (const sel of selectors) {
+      const all = root.locator(sel);
+      let count = 0;
+      try {
+        count = await all.count();
+      } catch {
+        continue;
       }
-    } catch {
-      // try next selector
+      for (let i = 0; i < Math.min(count, 10); i++) {
+        const loc = all.nth(i);
+        try {
+          if (await loc.isVisible()) {
+            return loc;
+          }
+        } catch {
+          // try next match
+        }
+      }
     }
+    return null;
+  };
+
+  while (true) {
+    const found = await scanNow();
+    if (found) return found;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    await new Promise((r) => setTimeout(r, Math.min(150, remaining)));
   }
-  return null;
 }
 
 async function firstClickableTab(root, selectors, timeout = 1200) {
@@ -177,9 +197,9 @@ export class FacebookAdapter {
     }
   }
 
-  async _attachPostImages(page, imagePaths) {
+  async _attachPostImages(page, imagePaths, dialogScope = null) {
     if (!Array.isArray(imagePaths) || imagePaths.length === 0) return;
-    const dialog = page.locator('[role="dialog"]').first();
+    const dialog = dialogScope || page.locator('[role="dialog"]').last();
     let attached = false;
 
     const directInput = dialog.locator('input[type="file"][accept*="image"], input[type="file"]').first();
@@ -187,7 +207,8 @@ export class FacebookAdapter {
       await directInput.setInputFiles(imagePaths);
       attached = true;
     } else {
-      const photoBtn = await firstVisible(page, FB_SELECTORS.postPhotoButton, 2000);
+      const photoBtn = await firstVisible(dialog, FB_SELECTORS.postPhotoButton, 1500)
+        || await firstVisible(page, FB_SELECTORS.postPhotoButton, 1500);
       if (photoBtn) {
         const [chooser] = await Promise.all([
           page.waitForEvent('filechooser', { timeout: 3500 }).catch(() => null),
@@ -305,23 +326,48 @@ export class FacebookAdapter {
         throw new Error('Không tìm thấy khung đăng bài trong nhóm');
       }
 
+      await composerBtn.scrollIntoViewIfNeeded().catch(() => {});
       await composerBtn.click();
       await page.waitForTimeout(400);
 
-      const textbox = await firstVisible(page, FB_SELECTORS.composerTextbox, 4000);
+      let textbox = await firstVisible(page, FB_SELECTORS.composerTextbox, isLocalFixture(page) ? 2500 : 6000);
+      if (!textbox) {
+        const choiceBtn = await firstVisible(page, FB_SELECTORS.dialogDiscussionChoice, 1200);
+        if (choiceBtn) {
+          await choiceBtn.click().catch(() => {});
+          await page.waitForTimeout(400);
+          textbox = await firstVisible(page, FB_SELECTORS.composerTextbox, isLocalFixture(page) ? 2500 : 6000);
+        }
+      }
+      if (!textbox) {
+        await composerBtn.click({ force: true }).catch(() => {});
+        await page.waitForTimeout(600);
+        textbox = await firstVisible(page, FB_SELECTORS.composerTextbox, isLocalFixture(page) ? 2000 : 5000);
+      }
       if (!textbox) {
         throw new Error('Không mở được ô nhập nội dung bài viết');
       }
+
+      const activeDialog = textbox.locator('xpath=ancestor::*[@role="dialog"][1]');
+      const dialogScope = (await activeDialog.count().catch(() => 0)) > 0 ? activeDialog.first() : null;
+
       if (String(text || '').trim()) {
         await humanType(page, textbox, text);
         await humanPause(page, 600, 1400);
       }
       if (imagePaths.length > 0) {
-        await this._attachPostImages(page, imagePaths);
+        await this._attachPostImages(page, imagePaths, dialogScope);
       }
       await humanPause(page, 500, 1200);
 
-      const submitBtn = await firstVisible(page, FB_SELECTORS.postSubmitButton, 3000);
+      const submitBtn =
+        (dialogScope
+          ? await firstVisible(
+              dialogScope,
+              ['[role="button"]:has-text("Đăng")', 'button:has-text("Đăng")', '[role="button"]:has-text("Post")', 'button:has-text("Post")'],
+              2000
+            )
+          : null) || (await firstVisible(page, FB_SELECTORS.postSubmitButton, 3000));
       if (!submitBtn) {
         throw new Error('Không tìm thấy nút Đăng bài');
       }
@@ -883,9 +929,13 @@ export class FacebookAdapter {
               if (c.scrollHeight > maxHeight) maxHeight = c.scrollHeight;
             }
 
-            const mainEl = document.querySelector('[role="main"]') || document.body;
-            const hasSpinner = Boolean(mainEl.querySelector('[role="progressbar"], [aria-busy="true"]'));
-            return { maxHeight, hasSpinner };
+            return new Promise((resolve) => {
+              requestAnimationFrame(() => {
+                const mainEl = document.querySelector('[role="main"]') || document.body;
+                const hasSpinner = Boolean(mainEl.querySelector('[role="progressbar"], [aria-busy="true"]'));
+                resolve({ maxHeight: Math.max(maxHeight, document.documentElement.scrollHeight), hasSpinner });
+              });
+            });
           })
           .catch(() => ({ maxHeight: 0, hasSpinner: false }));
       };
