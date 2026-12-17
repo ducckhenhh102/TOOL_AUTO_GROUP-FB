@@ -623,7 +623,7 @@ export class WorkflowRunner {
     const summary = { bumped: 0 };
 
     if (bumpTemplates.filter((t) => t.enabled !== false).length === 0) {
-      this.store.addLog({ level: 'warn', flow: 'bump', message: 'Chưa có mẫu bình luận đẩy bài nào được bật.' });
+      this.store.addLog({ level: 'warn', flow: 'bump', message: 'Chưa có mẫu bình luận lại bài viết nào được bật.' });
       return summary;
     }
 
@@ -634,7 +634,7 @@ export class WorkflowRunner {
         this.queue.enqueue(acc.id, {
           kind: 'bump',
           priority: PRIORITY.BUMP,
-          label: 'Bình luận đẩy bài cũ',
+          label: 'Bình luận lại bài viết',
           run: async () => {
             const accGroups = this.store.listGroups().filter((g) => g.accountId === acc.id && g.enabled !== false);
             const allPosts = this.store.listPosts().filter((p) => p.accountId === acc.id && p.postUrl);
@@ -650,7 +650,7 @@ export class WorkflowRunner {
                 level: 'info',
                 accountId: acc.id,
                 flow: 'bump',
-                message: `Không có bài cũ nào đủ điều kiện đẩy cho "${acc.name}" (mỗi nhóm tối đa 1 bài/ngày trong ${settings.bumpWindowHours || 24} giờ gần nhất).`,
+                message: `Không có bài viết nào đủ điều kiện bình luận lại cho "${acc.name}" (mỗi nhóm tối đa 1 bài/ngày trong ${settings.bumpWindowHours || 24} giờ gần nhất).`,
               });
               return;
             }
@@ -666,7 +666,7 @@ export class WorkflowRunner {
                     level: 'warn',
                     accountId: acc.id,
                     flow: 'bump',
-                    message: `Nick "${acc.name}" đã đạt giới hạn ${settings.maxBumpsPerDay} lượt đẩy bài/ngày.`,
+                    message: `Nick "${acc.name}" đã đạt giới hạn ${settings.maxBumpsPerDay} lượt bình luận lại bài viết/ngày.`,
                   });
                   break;
                 }
@@ -689,7 +689,7 @@ export class WorkflowRunner {
                     level: 'info',
                     accountId: acc.id,
                     flow: 'bump',
-                    message: `Đã bình luận đẩy bài cũ tại nhóm "${grp.name}".`,
+                    message: `Đã bình luận lại bài viết tại nhóm "${grp.name}".`,
                   });
                   if (i < candidates.length - 1) {
                     const keepGoing = await this._interruptibleSleep(

@@ -697,9 +697,10 @@ h2 {
 }
 
 .quota-label {
-  width: 76px;
+  width: 96px;
   color: var(--muted);
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .quota-bar {

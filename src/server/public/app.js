@@ -432,7 +432,7 @@ function renderOverview() {
     </div>
     <div class="stat-card">
       <div class="stat-top">
-        <div class="stat-label">Bài cũ đã đẩy hôm nay</div>
+        <div class="stat-label">Bình luận lại bài viết hôm nay</div>
         <span class="stat-icon icon-amber" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
         </span>
@@ -491,7 +491,7 @@ function renderOverview() {
               <div class="quota-row">
                 <div class="quota-item"><span class="quota-label">Đăng bài</span><div class="quota-bar"><div class="quota-fill" style="width:${pPct}%"></div></div><span class="quota-num">${a.todayStats?.posts || 0}/${s.maxPostsPerDay || 45}</span></div>
                 <div class="quota-item"><span class="quota-label">Trả lời</span><div class="quota-bar"><div class="quota-fill ok" style="width:${rPct}%"></div></div><span class="quota-num">${a.todayStats?.replies || 0}/${s.maxRepliesPerDay || 50}</span></div>
-                <div class="quota-item"><span class="quota-label">Đẩy bài</span><div class="quota-bar"><div class="quota-fill warn" style="width:${bPct}%"></div></div><span class="quota-num">${a.todayStats?.bumps || 0}/${s.maxBumpsPerDay || 15}</span></div>
+                <div class="quota-item"><span class="quota-label">Bình luận lại</span><div class="quota-bar"><div class="quota-fill warn" style="width:${bPct}%"></div></div><span class="quota-num">${a.todayStats?.bumps || 0}/${s.maxBumpsPerDay || 15}</span></div>
               </div>
             </div>`;
           })
@@ -793,7 +793,7 @@ function renderTemplates() {
   const allSections = [
     ['post', 'Mẫu bài đăng (chữ / ảnh)', 'icon-blue'],
     ['reply', 'Mẫu trả lời bình luận khách (SĐT / ảnh)', 'icon-green'],
-    ['bump', 'Mẫu bình luận đẩy bài cũ (chữ / ảnh)', 'icon-amber'],
+    ['bump', 'Mẫu bình luận lại bài viết (chữ / ảnh)', 'icon-amber'],
   ];
   const visibleSections =
     filterState.templateType === 'all'
@@ -1386,7 +1386,7 @@ document.getElementById('btn-scan-now').onclick = async () => {
 };
 document.getElementById('btn-bump-now').onclick = async () => {
   await api('/api/actions/bump-now', 'POST');
-  showToast('Đã đưa lệnh đẩy bài cũ vào hàng đợi');
+  showToast('Đã đưa lệnh bình luận lại bài viết vào hàng đợi');
 };
 
 document.getElementById('form-add-account').onsubmit = async (e) => {
