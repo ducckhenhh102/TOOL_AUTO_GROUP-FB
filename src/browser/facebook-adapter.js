@@ -17,6 +17,36 @@ async function firstVisible(root, selectors, timeout = 2500) {
   return null;
 }
 
+async function firstClickableTab(root, selectors, timeout = 1200) {
+  for (const sel of selectors) {
+    const all = root.locator(sel);
+    let count = 0;
+    try {
+      count = await all.count();
+    } catch {
+      continue;
+    }
+    for (let i = 0; i < Math.min(count, 6); i++) {
+      const loc = all.nth(i);
+      try {
+        if (!(await loc.isVisible({ timeout: i === 0 ? timeout : 300 }))) continue;
+        const meta = await loc.evaluate((el) => ({
+          ariaHidden: el.getAttribute('aria-hidden') === 'true',
+          ariaDisabled: el.getAttribute('aria-disabled') === 'true',
+          ariaSelected: el.getAttribute('aria-selected') === 'true',
+          disabled: Boolean(el.disabled),
+        }));
+        if (meta.ariaHidden || meta.ariaDisabled || meta.disabled || meta.ariaSelected) continue;
+        if (!(await loc.isEnabled().catch(() => false))) continue;
+        return loc;
+      } catch {
+        // try next match
+      }
+    }
+  }
+  return null;
+}
+
 function isLocalFixture(page) {
   return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(page.url());
 }
@@ -252,16 +282,21 @@ export class FacebookAdapter {
       await humanPause(page, 1500, 3200);
       await humanScroll(page);
 
-      const discussionTab = await firstVisible(page, FB_SELECTORS.startDiscussionTab, 1200);
-      if (discussionTab) {
-        await discussionTab.click();
-        await page.waitForTimeout(400);
+      let composerBtn = await firstVisible(page, FB_SELECTORS.composerTrigger, 1200);
+      let clickedDiscussionTab = false;
+      if (!composerBtn) {
+        const discussionTab = await firstClickableTab(page, FB_SELECTORS.startDiscussionTab, 1200);
+        if (discussionTab) {
+          await discussionTab.click({ timeout: 5000 }).catch(() => {});
+          clickedDiscussionTab = true;
+          await page.waitForTimeout(400);
+        }
+        composerBtn = await firstVisible(page, FB_SELECTORS.composerTrigger, 2000);
       }
 
-      const composerBtn = await firstVisible(page, FB_SELECTORS.composerTrigger, 2000);
       if (!composerBtn) {
         const hasBuySell = await firstVisible(page, FB_SELECTORS.buySellTab, 800);
-        if (hasBuySell && !discussionTab) {
+        if (hasBuySell && !clickedDiscussionTab) {
           return {
             status: 'SKIPPED_NO_DISCUSSION',
             reason: 'Nhóm không hỗ trợ đăng bài thảo luận chữ',

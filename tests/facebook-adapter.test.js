@@ -52,6 +52,27 @@ function startFixtureServer() {
       return;
     }
 
+    if (url.pathname === '/groups/disabled-tab-group') {
+      res.end(`
+        <html><body>
+          <h1>Nhóm Đã Ở Tab Thảo Luận</h1>
+          <a id="posts" role="tab" tabindex="-1" aria-hidden="true" aria-selected="true" aria-disabled="true">Thảo luận</a>
+          <div role="button" onclick="document.getElementById('modal').style.display='block'">Bạn viết gì đi...</div>
+          <div id="modal" style="display:none" role="dialog">
+            <div role="textbox" contenteditable="true" aria-label="Tạo bài viết công khai..."></div>
+            <button role="button" onclick="
+              const txt = document.querySelector('[role=textbox]').innerText;
+              fetch('/api/submit-post', { method: 'POST', body: txt }).then(() => {
+                document.getElementById('feed').innerHTML = '<article><a href=\\'/groups/disabled-tab-group/posts/555666\\'>Vừa xong</a><p>' + txt + '</p></article>';
+              });
+            ">Đăng</button>
+          </div>
+          <div id="feed"></div>
+        </body></html>
+      `);
+      return;
+    }
+
     if (url.pathname === '/groups/pending-group') {
       res.end(`
         <html><body>
@@ -187,6 +208,11 @@ test('FacebookAdapter handles checkpoint, Buy & Sell switch, pending approval, n
       assert.equal(postRes.status, 'TRACKED');
       assert.ok(postRes.postUrl.includes('/groups/buy-sell-group/posts/777888'));
       assert.equal(state.lastPostedText, 'Bán hàng giá tốt 0909123456');
+
+      const disabledTabRes = await adapter.postDiscussionToGroup(page, `${baseUrl}/groups/disabled-tab-group`, 'Đăng bài không bị kẹt tab Thảo luận');
+      assert.equal(disabledTabRes.status, 'TRACKED');
+      assert.ok(disabledTabRes.postUrl.includes('/groups/disabled-tab-group/posts/555666'));
+      assert.equal(state.lastPostedText, 'Đăng bài không bị kẹt tab Thảo luận');
 
       const pendingRes = await adapter.postDiscussionToGroup(page, `${baseUrl}/groups/pending-group`, 'Bài chờ duyệt');
       assert.equal(pendingRes.status, 'PENDING_APPROVAL');

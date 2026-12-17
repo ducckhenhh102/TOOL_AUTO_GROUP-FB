@@ -3,11 +3,13 @@ export const FB_SELECTORS = {
   checkpointTextRe: /kiểm tra bảo mật|xác nhận danh tính|tài khoản của bạn đã bị khóa|security check|confirm your identity|enter login code|captcha|verify you are human/i,
   startDiscussionTab: [
     '[role="tab"]:has-text("Bắt đầu thảo luận")',
-    '[role="tab"]:has-text("Thảo luận")',
+    '[role="button"]:has-text("Bắt đầu thảo luận")',
     '[role="tab"]:has-text("Start a discussion")',
-    '[role="tab"]:has-text("Discussion")',
+    '[role="button"]:has-text("Start a discussion")',
     'button:has-text("Bắt đầu thảo luận")',
     'button:has-text("Start a discussion")',
+    '[role="tab"]:has-text("Thảo luận")',
+    '[role="tab"]:has-text("Discussion")',
   ],
   buySellTab: [
     '[role="tab"]:has-text("Bán gì đó")',
