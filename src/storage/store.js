@@ -3,6 +3,17 @@ import EventEmitter from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getLocalDateKey, normalizeGroupUrl, normalizeText } from '../core/normalize.js';
+import { DEFAULT_ACCOUNT_NETWORK, normalizeNetworkConfig } from '../core/network.js';
+
+export const VIEWPORT_PRESETS = Object.freeze(
+  [
+    { width: 1366, height: 768 },
+    { width: 1440, height: 900 },
+    { width: 1280, height: 800 },
+    { width: 1536, height: 864 },
+    { width: 1600, height: 900 },
+  ].map((vp) => Object.freeze(vp))
+);
 
 export const DEFAULT_SETTINGS = Object.freeze({
   activeHoursStart: '07:00',
@@ -28,7 +39,59 @@ export const DEFAULT_SETTINGS = Object.freeze({
   maxBumpsPerDay: 15,
   headless: false,
   masterPaused: false,
+  accountStaggerMinSec: 30,
+  accountStaggerMaxSec: 90,
+  ipCheckTtlMinutes: 15,
+  strictIpIsolation: true,
 });
+
+function isValidViewport(vp) {
+  return Boolean(
+    vp &&
+      typeof vp === 'object' &&
+      Number.isInteger(vp.width) &&
+      vp.width > 0 &&
+      Number.isInteger(vp.height) &&
+      vp.height > 0
+  );
+}
+
+function cloneViewport(vp) {
+  return { width: vp.width, height: vp.height };
+}
+
+function cloneAccount(acc) {
+  if (!acc) return null;
+  return {
+    ...acc,
+    network: acc.network ? { ...acc.network } : { ...DEFAULT_ACCOUNT_NETWORK },
+    ...(isValidViewport(acc.viewport) ? { viewport: cloneViewport(acc.viewport) } : {}),
+  };
+}
+
+/**
+ * Returns a shallow copy of `account` with `network.password` removed and `network.hasPassword` added.
+ * @param {object} account
+ * @returns {object}
+ */
+export function sanitizeAccountForClient(account) {
+  if (!account || typeof account !== 'object') return account;
+  const normalizedNet = normalizeNetworkConfig(account.network || {});
+  const { password, ...networkWithoutPassword } = normalizedNet;
+  const hadPasswordFlag =
+    account.network &&
+    typeof account.network === 'object' &&
+    !('password' in account.network) &&
+    Boolean(account.network.hasPassword);
+  return {
+    ...account,
+    ...(isValidViewport(account.viewport) ? { viewport: cloneViewport(account.viewport) } : {}),
+    network: {
+      ...networkWithoutPassword,
+      hasPassword: Boolean(password) || hadPasswordFlag,
+    },
+  };
+}
 
 function createEmptyDb() {
   return {
@@ -85,13 +148,27 @@ export class Store extends EventEmitter {
 
     const base = createEmptyDb();
     if (loaded) {
+      const migratedAccounts = [];
+      if (Array.isArray(loaded.accounts)) {
+        for (const rawAccount of loaded.accounts) {
+          if (!rawAccount || typeof rawAccount !== 'object') continue;
+          const baseAcc =
+            rawAccount.status === 'RUNNING'
+              ? { ...rawAccount, status: 'READY', statusNote: '' }
+              : { ...rawAccount };
+          baseAcc.network = normalizeNetworkConfig(baseAcc.network || {});
+          baseAcc.viewport = isValidViewport(baseAcc.viewport)
+            ? cloneViewport(baseAcc.viewport)
+            : this._pickViewport(migratedAccounts);
+          migratedAccounts.push(baseAcc);
+        }
+      }
+
       this.data = {
         ...base,
         ...loaded,
         settings: { ...DEFAULT_SETTINGS, ...(loaded.settings || {}) },
-        accounts: Array.isArray(loaded.accounts)
-          ? loaded.accounts.map((a) => (a.status === 'RUNNING' ? { ...a, status: 'READY', statusNote: '' } : a))
-          : [],
+        accounts: migratedAccounts,
         lastUsedTemplateByType: loaded.lastUsedTemplateByType || {},
         repliedComments: loaded.repliedComments || {},
         completedSlots: loaded.completedSlots || {},
@@ -148,7 +225,7 @@ export class Store extends EventEmitter {
   getSnapshot() {
     return {
       settings: { ...this.data.settings },
-      accounts: this.data.accounts.map((a) => ({ ...a })),
+      accounts: this.data.accounts.map((a) => sanitizeAccountForClient(a)),
       groups: this.data.groups.map((g) => ({ ...g })),
       templates: this.data.templates.map((t) => ({ ...t })),
       posts: this.data.posts.map((p) => ({ ...p })),
@@ -172,13 +249,25 @@ export class Store extends EventEmitter {
     return this.getSettings();
   }
 
+  _pickViewport(existingAccounts = []) {
+    const used = new Set(
+      existingAccounts
+        .filter((a) => isValidViewport(a?.viewport))
+        .map((a) => `${a.viewport.width}x${a.viewport.height}`)
+    );
+    const available = VIEWPORT_PRESETS.find((p) => !used.has(`${p.width}x${p.height}`));
+    if (available) return cloneViewport(available);
+    const fallback = VIEWPORT_PRESETS[existingAccounts.length % VIEWPORT_PRESETS.length];
+    return cloneViewport(fallback);
+  }
+
   listAccounts() {
-    return this.data.accounts.map((a) => ({ ...a }));
+    return this.data.accounts.map((a) => cloneAccount(a));
   }
 
   getAccount(id) {
     const acc = this.data.accounts.find((a) => a.id === id);
-    return acc ? { ...acc } : null;
+    return cloneAccount(acc);
   }
 
   upsertAccount(input) {
@@ -186,9 +275,27 @@ export class Store extends EventEmitter {
     if (input.id) {
       const idx = this.data.accounts.findIndex((a) => a.id === input.id);
       if (idx !== -1) {
-        this.data.accounts[idx] = { ...this.data.accounts[idx], ...input, updatedAt: now };
+        const existing = this.data.accounts[idx];
+        const nextNetwork =
+          input.network !== undefined
+            ? normalizeNetworkConfig(input.network, existing.network)
+            : normalizeNetworkConfig(existing.network || {});
+        const nextViewport =
+          input.viewport !== undefined && isValidViewport(input.viewport)
+            ? cloneViewport(input.viewport)
+            : isValidViewport(existing.viewport)
+              ? cloneViewport(existing.viewport)
+              : this._pickViewport(this.data.accounts.filter((a) => a.id !== existing.id));
+        const nextAccount = {
+          ...existing,
+          ...input,
+          network: nextNetwork,
+          viewport: nextViewport,
+          updatedAt: now,
+        };
+        this.data.accounts[idx] = nextAccount;
         this._emitState();
-        return { ...this.data.accounts[idx] };
+        return cloneAccount(nextAccount);
       }
     }
     const id = input.id || `acc_${crypto.randomUUID().slice(0, 8)}`;
@@ -200,12 +307,72 @@ export class Store extends EventEmitter {
       fbProfileName: input.fbProfileName || '',
       fbProfileUrl: input.fbProfileUrl || '',
       enabled: input.enabled !== false,
+      network: normalizeNetworkConfig(input.network || {}),
+      viewport: isValidViewport(input.viewport)
+        ? cloneViewport(input.viewport)
+        : this._pickViewport(this.data.accounts),
       createdAt: now,
       updatedAt: now,
     };
     this.data.accounts.push(account);
     this._emitState();
-    return { ...account };
+    return cloneAccount(account);
+  }
+
+  /**
+   * Normalizes and applies a network config patch to an account, preserving credentials when unchanged.
+   * @param {string} id
+   * @param {object} networkPatch
+   * @returns {{ account: object, changed: boolean } | null}
+   */
+  updateAccountNetwork(id, networkPatch) {
+    const idx = this.data.accounts.findIndex((a) => a.id === id);
+    if (idx === -1) return null;
+    const existing = this.data.accounts[idx];
+    const prevNet = normalizeNetworkConfig(existing.network || {});
+    const nextNet = normalizeNetworkConfig(networkPatch, prevNet);
+    const changed =
+      prevNet.mode !== nextNet.mode ||
+      prevNet.protocol !== nextNet.protocol ||
+      prevNet.host.toLowerCase() !== nextNet.host.toLowerCase() ||
+      prevNet.port !== nextNet.port ||
+      prevNet.username !== nextNet.username ||
+      prevNet.password !== nextNet.password;
+
+    this.data.accounts[idx] = {
+      ...existing,
+      network: nextNet,
+      updatedAt: Date.now(),
+    };
+    this._emitState();
+    return { account: cloneAccount(this.data.accounts[idx]), changed };
+  }
+
+  /**
+   * Records an exit-IP check result on an account without erasing its proxy password or endpoint config.
+   * @param {string} id
+   * @param {{ ok: boolean, ip?: string, error?: string, checkedAt?: number }} result
+   * @returns {object | null}
+   */
+  updateAccountIpCheck(id, { ok, ip = '', error = '', checkedAt = Date.now() } = {}) {
+    const idx = this.data.accounts.findIndex((a) => a.id === id);
+    if (idx === -1) return null;
+    const existing = this.data.accounts[idx];
+    const currentNet = normalizeNetworkConfig(existing.network || {});
+    const nextNet = {
+      ...currentNet,
+      lastCheckOk: Boolean(ok),
+      lastCheckedIp: ok ? String(ip || '').trim() : '',
+      lastCheckError: ok ? '' : String(error || ''),
+      lastCheckedAt: typeof checkedAt === 'number' && Number.isFinite(checkedAt) ? checkedAt : Date.now(),
+    };
+    this.data.accounts[idx] = {
+      ...existing,
+      network: nextNet,
+      updatedAt: Date.now(),
+    };
+    this._emitState();
+    return cloneAccount(this.data.accounts[idx]);
   }
 
   setAccountStatus(id, status, note = '') {
@@ -218,7 +385,7 @@ export class Store extends EventEmitter {
       updatedAt: Date.now(),
     };
     this._emitState();
-    return { ...this.data.accounts[idx] };
+    return cloneAccount(this.data.accounts[idx]);
   }
 
   deleteAccount(id) {
