@@ -883,7 +883,10 @@ function renderPosts() {
         <td>
           <strong>${esc(p.groupName || 'Nhóm Facebook')}</strong>
           <div class="muted">${esc(p.contentSnippet || '')}</div>
-          ${p.postUrl ? `<a href="${safeHref(p.postUrl)}" target="_blank" rel="noopener noreferrer">Mở bài viết ↗</a>` : '<span class="muted">Chưa có link công khai</span>'}
+          <div class="post-links-row">
+            ${p.postUrl ? `<a href="${safeHref(p.postUrl)}" target="_blank" rel="noopener noreferrer">Mở bài viết ↗</a>` : '<span class="muted">Chưa có link công khai</span>'}
+            ${p.approvedAt ? `<span class="approved-tag" title="Quản trị viên đã duyệt lúc ${esc(fmtTime(p.approvedAt))}">✓ QTV đã duyệt • ${esc(new Date(p.approvedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }))}</span>` : ''}
+          </div>
         </td>
         <td><span class="acc-pill">${esc(accName)}</span></td>
         <td><span class="badge ${cls}">${label}</span></td>

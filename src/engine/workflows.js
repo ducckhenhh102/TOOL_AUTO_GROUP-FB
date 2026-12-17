@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getLocalDateKey, isWithinActiveHours, normalizeGroupUrl } from '../core/normalize.js';
 import {
+  cleanApprovedPostUrl,
   hasQuota,
   isOwnPostCommentNotification,
   selectBumpCandidateForGroup,
@@ -286,6 +287,91 @@ export class WorkflowRunner {
     return summary;
   }
 
+  handlePostApprovalNotification(accountId, notif) {
+    if (!notif?.href) return { promoted: false };
+    const cleanUrl = cleanApprovedPostUrl(notif.href) || notif.href;
+    const notifGroup = normalizeGroupUrl(cleanUrl) || normalizeGroupUrl(notif.href);
+    const extractPid = (u) => {
+      try {
+        const parsed = new URL(String(u || ''));
+        const m = parsed.pathname.match(/\/(?:posts|permalink)\/(\d+)/i);
+        if (m) return m[1];
+        return parsed.searchParams.get('post_id') || parsed.searchParams.get('multi_permalinks')?.split(',')[0] || '';
+      } catch {
+        return '';
+      }
+    };
+    const normBase = (u) => {
+      try {
+        const parsed = new URL(String(u || ''));
+        return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+      } catch {
+        return String(u || '').trim();
+      }
+    };
+
+    const notifPid = extractPid(cleanUrl) || extractPid(notif.href);
+    const cleanBase = normBase(cleanUrl);
+    const existingTracked = this.store.listPosts().find(
+      (p) =>
+        p.accountId === accountId &&
+        p.status === 'TRACKED' &&
+        p.postUrl &&
+        (normBase(p.postUrl) === cleanBase || (notifPid && extractPid(p.postUrl) === notifPid))
+    );
+    if (existingTracked) {
+      if (!existingTracked.approvedAt) {
+        this.store.updatePost(existingTracked.id, { approvedAt: this.now() });
+      }
+      return { promoted: false, alreadyTracked: true, postId: existingTracked.id };
+    }
+
+    const matched = this.store.findPendingPostMatch(accountId, notif.text || '', '', cleanUrl);
+    if (matched) {
+      this.store.updatePost(matched.id, {
+        status: 'TRACKED',
+        postUrl: cleanUrl,
+        approvedAt: this.now(),
+      });
+      this.store.addLog({
+        level: 'info',
+        accountId,
+        flow: 'post',
+        message: `Bài chờ duyệt tại "${matched.groupName || 'nhóm'}" đã được quản trị viên duyệt — đã cập nhật bảng sang Đang theo dõi.`,
+      });
+      return { promoted: true, postId: matched.id };
+    }
+
+    // If user posted manually (or pending row was removed) in a selected enabled group, auto-add to table!
+    if (notifGroup && /\/(?:posts|permalink)\/\d+/i.test(cleanUrl)) {
+      const grp = this.store
+        .listGroups()
+        .find((g) => g.accountId === accountId && g.enabled !== false && normalizeGroupUrl(g.url) === notifGroup);
+      if (grp) {
+        const created = this.store.addPost({
+          accountId,
+          groupId: grp.id,
+          groupUrl: notifGroup,
+          groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
+          postUrl: cleanUrl,
+          contentSnippet: String(notif.text || 'Bài viết đã được quản trị viên duyệt').slice(0, 100),
+          status: 'TRACKED',
+          approvedAt: this.now(),
+          createdAt: this.now(),
+        });
+        this.store.addLog({
+          level: 'info',
+          accountId,
+          flow: 'post',
+          message: `Phát hiện bài vừa được quản trị viên duyệt tại "${grp.name || notifGroup}" — đã thêm vào bảng theo dõi.`,
+        });
+        return { promoted: true, created: true, postId: created.id };
+      }
+    }
+
+    return { promoted: false };
+  }
+
   async runNotificationAndReplyScan({ manual = false, includeFallback = true, accountId = null } = {}) {
     const settings = this.store.getSettings();
     const nowMs = this.now();
@@ -343,20 +429,8 @@ export class WorkflowRunner {
               const { commentNotifications, approvalNotifications } = await this.adapter.scanNotifications(page);
 
               for (const approval of approvalNotifications) {
-                const matched = this.store.findPendingPostMatch(acc.id, approval.text, '', approval.href);
-                if (matched) {
-                  this.store.updatePost(matched.id, {
-                    status: 'TRACKED',
-                    postUrl: approval.href,
-                  });
-                  summary.promoted += 1;
-                  this.store.addLog({
-                    level: 'info',
-                    accountId: acc.id,
-                    flow: 'reply',
-                    message: `Bài chờ duyệt tại "${matched.groupName || 'nhóm'}" đã được duyệt, bắt đầu theo dõi bình luận.`,
-                  });
-                }
+                const res = this.handlePostApprovalNotification(acc.id, approval);
+                if (res.promoted) summary.promoted += 1;
               }
 
               const accPosts = this.store.listPosts().filter((p) => p.accountId === acc.id && p.status === 'TRACKED' && p.postUrl);

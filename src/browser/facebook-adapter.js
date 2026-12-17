@@ -1,5 +1,5 @@
 import { normalizeGroupUrl, normalizeProfileUrl, normalizeText } from '../core/normalize.js';
-import { isOwnPostCommentNotification } from '../core/rules.js';
+import { isOwnPostCommentNotification, isPostApprovalNotification } from '../core/rules.js';
 import { CheckpointError } from './browser-manager.js';
 import { FB_SELECTORS } from './selectors.js';
 
@@ -440,7 +440,7 @@ export class FacebookAdapter {
       if (seenHrefs.has(fullHref)) continue;
       seenHrefs.add(fullHref);
 
-      if (FB_SELECTORS.notifApprovalRe.test(item.text)) {
+      if (isPostApprovalNotification(fullHref, item.text) || FB_SELECTORS.notifApprovalRe.test(item.text)) {
         approvalNotifications.push({ href: fullHref, text: item.text });
       } else if (isOwnPostCommentNotification(fullHref, item.text)) {
         commentNotifications.push({ href: fullHref, text: item.text });

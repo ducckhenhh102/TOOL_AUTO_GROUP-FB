@@ -101,5 +101,5 @@ export const FB_SELECTORS = {
     '[role="main"] [role="textbox"][contenteditable="true"]',
   ],
   notifCommentRe: /đã bình luận|bình luận về bài viết|commented on your post|replied to a comment|mentioned you in a comment/i,
-  notifApprovalRe: /đã phê duyệt bài viết|đã duyệt bài viết|approved your post/i,
+  notifApprovalRe: /đã (?:phê )?duyệt bài viết|bài viết của bạn[\s\S]*đã được (?:phê )?duyệt|approved your post|your post[\s\S]*(?:was|has been) approved/i,
 };

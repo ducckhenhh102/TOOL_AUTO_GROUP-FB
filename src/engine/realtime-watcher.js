@@ -1,5 +1,5 @@
 import { isWithinActiveHours } from '../core/normalize.js';
-import { isOwnPostCommentNotification } from '../core/rules.js';
+import { cleanApprovedPostUrl, isOwnPostCommentNotification, isPostApprovalNotification } from '../core/rules.js';
 import { CheckpointError, ProfileLockedError, ProxyError } from '../browser/browser-manager.js';
 import { assertAuthenticated } from '../browser/facebook-adapter.js';
 
@@ -40,6 +40,7 @@ export class RealtimeWatcher {
     this._stopped = false;
     this._runGen = 0;
     this._seenToastKeys = new Set();
+    this._seenApprovalKeys = new Set();
     this._lastBellCount = new Map();
     this._lastTitleCount = new Map();
     this._lastPeriodicBellAt = new Map();
@@ -65,6 +66,23 @@ export class RealtimeWatcher {
     return true;
   }
 
+  _dispatchApprovalNotif(accountId, notif) {
+    if (!isPostApprovalNotification(notif?.href, notif?.text)) return false;
+    const cleanUrl = cleanApprovedPostUrl(notif.href) || notif.href;
+    const key = `${accountId}::${cleanUrl}`;
+    if (this._seenApprovalKeys.has(key)) return false;
+    this._seenApprovalKeys.add(key);
+    if (this._seenApprovalKeys.size > 500) {
+      const first = this._seenApprovalKeys.values().next().value;
+      this._seenApprovalKeys.delete(first);
+    }
+    if (typeof this.workflows.handlePostApprovalNotification === 'function') {
+      const res = this.workflows.handlePostApprovalNotification(accountId, { ...notif, href: cleanUrl });
+      return Boolean(res?.promoted);
+    }
+    return false;
+  }
+
   _attachNetworkListener(accountId, page) {
     if (!page || typeof page.on !== 'function' || this._attachedPages.has(page)) return;
     this._attachedPages.add(page);
@@ -74,12 +92,16 @@ export class RealtimeWatcher {
       try {
         if (!res.url().includes('/api/graphql') || res.status() !== 200) return;
         const body = await res.text();
-        if (!body.includes('group_comment') && !body.includes('comment_id=')) return;
+        if (!body.includes('group_comment') && !body.includes('comment_id=') && !body.includes('post_approved')) return;
         const unescaped = body.replace(/\\\//g, '/').replace(/\\u0026/g, '&');
-        const matches = unescaped.match(/https:\/\/(?:www\.|m\.)?facebook\.com\/groups\/[^"\\'\s]+(?:notif_t=group_comment|comment_id=\d+)[^"\\'\s]*/g);
+        const matches = unescaped.match(
+          /https:\/\/(?:www\.|m\.)?facebook\.com\/groups\/[^"\\'\s]+(?:notif_t=group_comment|comment_id=\d+|notif_t=[^"\\'\s&]*post_approved)[^"\\'\s]*/g
+        );
         if (!matches) return;
         for (const href of matches) {
-          if (isOwnPostCommentNotification(href, '')) {
+          if (isPostApprovalNotification(href, '')) {
+            this._dispatchApprovalNotif(accountId, { href, text: '' });
+          } else if (isOwnPostCommentNotification(href, '')) {
             const dispatched = this._dispatchRealtimeNotif(accountId, { href, text: '' });
             if (dispatched && this._wsTriggerTimers.has(accountId)) {
               clearTimeout(this._wsTriggerTimers.get(accountId));
@@ -97,15 +119,21 @@ export class RealtimeWatcher {
       ws.on('framereceived', (frame) => {
         try {
           const payload = typeof frame.payload === 'string' ? frame.payload : Buffer.from(frame.payload).toString('utf8');
-          if (!/group_comment|notif_update|notifications_seen|new_notif|comment_id/i.test(payload)) return;
+          if (!/group_comment|post_approved|notif_update|notifications_seen|new_notif|comment_id/i.test(payload)) return;
 
           const directMatch = payload
             .replace(/\\\//g, '/')
             .replace(/\\u0026/g, '&')
-            .match(/https:\/\/(?:www\.|m\.)?facebook\.com\/groups\/[^"\\'\s]+(?:notif_t=group_comment|comment_id=\d+)[^"\\'\s]*/);
-          if (directMatch && isOwnPostCommentNotification(directMatch[0], '')) {
-            this._dispatchRealtimeNotif(accountId, { href: directMatch[0], text: '' });
-            return;
+            .match(/https:\/\/(?:www\.|m\.)?facebook\.com\/groups\/[^"\\'\s]+(?:notif_t=group_comment|comment_id=\d+|notif_t=[^"\\'\s&]*post_approved)[^"\\'\s]*/);
+          if (directMatch) {
+            if (isPostApprovalNotification(directMatch[0], '')) {
+              this._dispatchApprovalNotif(accountId, { href: directMatch[0], text: '' });
+              return;
+            }
+            if (isOwnPostCommentNotification(directMatch[0], '')) {
+              this._dispatchRealtimeNotif(accountId, { href: directMatch[0], text: '' });
+              return;
+            }
           }
 
           // Debounce 700ms to let GraphQL/toast provide the URL first; otherwise read warm bell dropdown immediately
@@ -135,13 +163,16 @@ export class RealtimeWatcher {
           .filter(
             (x) =>
               x.href.includes('notif_t=group_comment') ||
-              (x.href.includes('comment_id=') && /bình luận|comment/i.test(x.text))
+              x.href.includes('post_approved') ||
+              (x.href.includes('comment_id=') && /bình luận|comment/i.test(x.text)) ||
+              /phê duyệt bài viết|duyệt bài viết|đã được (?:phê )?duyệt|approved your post|was approved/i.test(x.text)
           )
-          .slice(0, 12);
+          .slice(0, 20);
       });
       let dispatched = 0;
       for (const item of items) {
-        if (this._dispatchRealtimeNotif(accountId, item)) dispatched += 1;
+        if (this._dispatchApprovalNotif(accountId, item)) dispatched += 1;
+        else if (this._dispatchRealtimeNotif(accountId, item)) dispatched += 1;
       }
       return dispatched;
     } catch {
@@ -192,14 +223,17 @@ export class RealtimeWatcher {
           .filter(
             (x) =>
               x.href.includes('notif_t=group_comment') ||
-              (x.href.includes('comment_id=') && /bình luận|comment/i.test(x.text))
+              x.href.includes('post_approved') ||
+              (x.href.includes('comment_id=') && /bình luận|comment/i.test(x.text)) ||
+              /phê duyệt bài viết|duyệt bài viết|đã được (?:phê )?duyệt|approved your post|was approved/i.test(x.text)
           )
-          .slice(0, 6);
+          .slice(0, 12);
       });
       await page.keyboard.press('Escape').catch(() => {});
       let dispatched = 0;
       for (const item of items) {
-        if (this._dispatchRealtimeNotif(accountId, item)) dispatched += 1;
+        if (this._dispatchApprovalNotif(accountId, item)) dispatched += 1;
+        else if (this._dispatchRealtimeNotif(accountId, item)) dispatched += 1;
       }
       return dispatched;
     } catch {
@@ -437,15 +471,27 @@ export class RealtimeWatcher {
     // Pure local DOM inspection (ZERO network requests to Facebook)
     const signals = await page
       .evaluate(() => {
-        // Signal 1: live visible notification toast links for group comments
-        const links = Array.from(document.querySelectorAll('a[href*="comment_id="], a[href*="notif_t=group_comment"]'));
+        // Signal 1: live visible notification toast links for group comments & post approvals
+        const links = Array.from(
+          document.querySelectorAll('a[href*="comment_id="], a[href*="notif_t=group_comment"], a[href*="post_approved"], a[href*="/groups/"]')
+        );
         const toasts = [];
+        const seen = new Set();
         for (const a of links) {
           if (!a.offsetParent) continue;
           const href = a.getAttribute('href') || '';
+          if (!href.includes('/groups/')) continue;
           const txt = (a.innerText || '').trim();
-          if (href.includes('/groups/') && (href.includes('notif_t=group_comment') || href.includes('comment_id='))) {
-            toasts.push({ href: new URL(href, location.href).toString(), text: txt });
+          const isComment = href.includes('notif_t=group_comment') || href.includes('comment_id=');
+          const isApproval =
+            href.includes('post_approved') ||
+            /phê duyệt bài viết|duyệt bài viết|đã được (?:phê )?duyệt|approved your post|was approved/i.test(txt);
+          if (isComment || isApproval) {
+            const full = new URL(href, location.href).toString();
+            if (!seen.has(full)) {
+              seen.add(full);
+              toasts.push({ href: full, text: txt });
+            }
           }
         }
 
@@ -472,10 +518,12 @@ export class RealtimeWatcher {
 
     if (!signals) return;
 
-    // Handle Signal 1: instant toast hits
+    // Handle Signal 1: instant toast hits (approvals & comments)
     let handledToast = false;
     for (const toast of signals.toasts) {
-      if (this._dispatchRealtimeNotif(accountId, toast)) {
+      if (this._dispatchApprovalNotif(accountId, toast)) {
+        handledToast = true;
+      } else if (this._dispatchRealtimeNotif(accountId, toast)) {
         handledToast = true;
         if (this._wsTriggerTimers.has(accountId)) {
           clearTimeout(this._wsTriggerTimers.get(accountId));

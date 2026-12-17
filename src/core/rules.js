@@ -1,8 +1,71 @@
-import { buildCommentFingerprint, normalizeProfileUrl, normalizeText } from './normalize.js';
+import { buildCommentFingerprint, normalizeGroupUrl, normalizeProfileUrl, normalizeText } from './normalize.js';
 
 const OTHER_POST_RE =
   /cũng đã bình luận|đã trả lời bình luận|đã nêu bật|thước phim|từ chối bài viết|also commented|replied to a comment|mentioned you|highlighted a comment/i;
 const OWN_POST_PHRASE_RE = /bài viết của bạn|your post/i;
+const POST_APPROVAL_TEXT_RE =
+  /đã (?:phê )?duyệt bài viết|bài viết của bạn[\s\S]*đã được (?:phê )?duyệt|approved your post|your post[\s\S]*(?:was|has been) approved/i;
+const NOT_POST_APPROVAL_RE =
+  /yêu cầu tham gia|request to join|từ chối bài viết|declined your post|removed your post|đã gỡ bài viết/i;
+const POST_APPROVAL_NOTIF_T_RE = /^(?:groups?_post_approved|group_post_approved|post_approved)$/i;
+
+/**
+ * Checks whether a Facebook notification represents a group admin/moderator
+ * approving the user's pending post.
+ * @param {string} href
+ * @param {string} [text]
+ * @returns {boolean}
+ */
+export function isPostApprovalNotification(href, text = '') {
+  if (!href || typeof href !== 'string') return false;
+  let url;
+  try {
+    url = new URL(href);
+  } catch {
+    return false;
+  }
+  if (!url.pathname.includes('/groups/')) return false;
+
+  const trimmedText = String(text || '').trim();
+  if (trimmedText && NOT_POST_APPROVAL_RE.test(trimmedText)) return false;
+
+  const notifType = (url.searchParams.get('notif_t') || '').toLowerCase();
+  if (notifType && POST_APPROVAL_NOTIF_T_RE.test(notifType)) return true;
+  if (notifType && notifType !== 'group_post_approved' && notifType.includes('r2j')) return false;
+
+  return Boolean(trimmedText && POST_APPROVAL_TEXT_RE.test(trimmedText));
+}
+
+/**
+ * Normalizes a Facebook post URL extracted from an approval notification into
+ * a clean permalink without noisy notification tracking parameters.
+ * @param {string} rawHref
+ * @returns {string}
+ */
+export function cleanApprovedPostUrl(rawHref) {
+  if (!rawHref || typeof rawHref !== 'string') return '';
+  let url;
+  try {
+    url = new URL(rawHref);
+  } catch {
+    return rawHref.trim();
+  }
+  const groupBase = normalizeGroupUrl(rawHref);
+  const pathMatch = url.pathname.match(/\/(?:posts|permalink)\/(\d+)/i);
+  const paramId =
+    url.searchParams.get('multi_permalinks')?.split(',')[0]?.trim() ||
+    url.searchParams.get('post_id') ||
+    url.searchParams.get('story_fbid') ||
+    '';
+  const postId = pathMatch?.[1] || (/^\d+$/.test(paramId) ? paramId : '');
+  if (groupBase && postId) {
+    return `${groupBase}/posts/${postId}`;
+  }
+  for (const noisy of ['notif_id', 'notif_t', 'ref', '__tn__', '__cft__[0]']) {
+    url.searchParams.delete(noisy);
+  }
+  return url.toString();
+}
 
 /**
  * Strictly checks whether a Facebook notification link/text represents a direct comment
