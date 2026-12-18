@@ -38,6 +38,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   maxPostsPerDay: 45,
   maxRepliesPerDay: 50,
   maxBumpsPerDay: 15,
+  autoDisableModeratedGroups: true,
   headless: false,
   masterPaused: false,
   accountStaggerMinSec: 30,

@@ -68,7 +68,7 @@ export const FB_SELECTORS = {
     '[aria-label*="Attach a photo"]',
     '[aria-label*="Chèn ảnh"]',
   ],
-  pendingApprovalRe: /chờ quản trị viên phê duyệt|đang chờ phê duyệt|pending admin approval|pending approval|awaiting approval/i,
+  pendingApprovalRe: /chờ quản trị viên (?:phê )?duyệt|đang chờ (?:phê )?duyệt|đã gửi (?:để|cho) quản trị viên (?:phê )?duyệt|cần được quản trị viên (?:phê )?duyệt|pending admin approval|pending approval|awaiting approval|submitted for admin approval/i,
   commentFilterButton: [
     '[role="button"]:has-text("Phù hợp nhất")',
     '[role="button"]:has-text("Most relevant")',

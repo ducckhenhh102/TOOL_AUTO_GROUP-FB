@@ -669,29 +669,45 @@
                 </div>
               </div>
 
+              <div class="toggle-card">
+                <div class="toggle-row">
+                  <div>
+                    <strong>Tự động bỏ tick (tắt) nhóm bắt duyệt bài (Khuyên bật)</strong>
+                    <p class="muted">Khi đăng vào nhóm yêu cầu quản trị viên phê duyệt, tool tự tắt nhóm đó để các lượt và ngày sau không đăng vào nữa.</p>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-auto-disable-moderated" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+              </div>
+
               <div class="divider"></div>
 
               <div class="grid-3">
                 <div class="field">
                   <label for="set-limit-posts">Hạn mức đăng bài</label>
                   <div class="input-unit">
-                    <input type="number" id="set-limit-posts" min="1" max="100" />
+                    <input type="number" id="set-limit-posts" min="1" max="1000" />
                     <span>bài / ngày</span>
                   </div>
+                  <span class="help-text">Tối đa đến 1000 bài/ngày/nick</span>
                 </div>
                 <div class="field">
                   <label for="set-limit-replies">Hạn mức trả lời khách</label>
                   <div class="input-unit">
-                    <input type="number" id="set-limit-replies" min="1" max="200" />
+                    <input type="number" id="set-limit-replies" min="1" max="1000" />
                     <span>lượt / ngày</span>
                   </div>
+                  <span class="help-text">Tối đa đến 1000 lượt/ngày/nick</span>
                 </div>
                 <div class="field">
                   <label for="set-limit-bumps">Hạn mức bình luận lại bài viết</label>
                   <div class="input-unit">
-                    <input type="number" id="set-limit-bumps" min="1" max="100" />
+                    <input type="number" id="set-limit-bumps" min="1" max="1000" />
                     <span>lượt / ngày</span>
                   </div>
+                  <span class="help-text">Tối đa đến 1000 lượt/ngày/nick</span>
                 </div>
               </div>
             </div>

@@ -760,6 +760,7 @@ function renderGroups() {
         <a href="${safeHref(g.url)}" target="_blank" rel="noopener noreferrer"><strong>${esc(g.name || g.url)}</strong></a>
         <div class="muted">${esc(g.url)}</div>
         ${isDup ? '<span class="badge-dup">⚠ Trùng nhóm với nick khác</span>' : ''}
+        ${!g.enabled && g.disabledReason ? `<span class="badge-dup">🔒 Tự tắt: ${esc(g.disabledReason)}</span>` : ''}
       </td>
       <td><span class="acc-pill">${esc(accMap.get(g.accountId) || 'Chưa gán')}</span></td>
       <td style="font-variant-numeric:tabular-nums;">${fmtTime(g.lastPostedAt)}</td>
@@ -994,6 +995,8 @@ function renderSettings() {
   document.getElementById('set-stagger-min').value = s.accountStaggerMinSec ?? 30;
   document.getElementById('set-stagger-max').value = s.accountStaggerMaxSec ?? 90;
   document.getElementById('set-strict-ip').checked = s.strictIpIsolation !== false;
+  const autoDisableEl = document.getElementById('set-auto-disable-moderated');
+  if (autoDisableEl) autoDisableEl.checked = s.autoDisableModeratedGroups !== false;
   document.getElementById('set-limit-posts').value = s.maxPostsPerDay ?? 45;
   document.getElementById('set-limit-replies').value = s.maxRepliesPerDay ?? 50;
   document.getElementById('set-limit-bumps').value = s.maxBumpsPerDay ?? 15;
@@ -1385,7 +1388,7 @@ window.deleteAccount = async (id) => {
   }
 };
 window.toggleGroup = async (id, enabled) => {
-  await api(`/api/groups/${id}`, 'PUT', { enabled });
+  await api(`/api/groups/${id}`, 'PUT', { enabled, ...(enabled ? { disabledReason: '' } : {}) });
 };
 window.deleteGroup = async (id) => {
   await api(`/api/groups/${id}`, 'DELETE');
@@ -1778,6 +1781,7 @@ document.getElementById('form-settings').onsubmit = async (e) => {
       accountStaggerMinSec: Number(document.getElementById('set-stagger-min').value),
       accountStaggerMaxSec: Number(document.getElementById('set-stagger-max').value),
       strictIpIsolation: document.getElementById('set-strict-ip').checked,
+      autoDisableModeratedGroups: document.getElementById('set-auto-disable-moderated')?.checked !== false,
       maxPostsPerDay: Number(document.getElementById('set-limit-posts').value),
       maxRepliesPerDay: Number(document.getElementById('set-limit-replies').value),
       maxBumpsPerDay: Number(document.getElementById('set-limit-bumps').value),

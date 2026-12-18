@@ -727,11 +727,12 @@ h2 {
 }
 
 .quota-num {
-  width: 52px;
+  min-width: 68px;
   text-align: right;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--text);
+  white-space: nowrap;
 }
 
 /* =========================================================

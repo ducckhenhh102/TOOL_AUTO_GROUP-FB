@@ -232,7 +232,11 @@ export class WorkflowRunner {
                 } else if (result.status === 'PENDING_APPROVAL') {
                   summary.pending += 1;
                   this.store.incrementDailyStat(acc.id, 'post', dateKey);
-                  this.store.updateGroup(grp.id, { lastPostedAt: this.now() });
+                  const shouldAutoDisable = settings.autoDisableModeratedGroups !== false;
+                  this.store.updateGroup(grp.id, {
+                    lastPostedAt: this.now(),
+                    ...(shouldAutoDisable ? { enabled: false, disabledReason: 'Nhóm bắt duyệt bài' } : {}),
+                  });
                   this.store.addPost({
                     accountId: acc.id,
                     groupId: grp.id,
@@ -245,10 +249,12 @@ export class WorkflowRunner {
                     createdAt: this.now(),
                   });
                   this.store.addLog({
-                    level: 'info',
+                    level: shouldAutoDisable ? 'warn' : 'info',
                     accountId: acc.id,
                     flow: 'post',
-                    message: `Đã gửi bài vào "${grp.name}" (đang chờ quản trị viên duyệt).`,
+                    message: shouldAutoDisable
+                      ? `Đã gửi bài vào "${grp.name}" (chờ QTV duyệt) — đã tự động tắt nhóm này để các lượt/ngày sau không đăng lại.`
+                      : `Đã gửi bài vào "${grp.name}" (đang chờ quản trị viên duyệt).`,
                   });
                 } else {
                   summary.posted += 1;

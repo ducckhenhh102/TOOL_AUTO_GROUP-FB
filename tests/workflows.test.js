@@ -61,6 +61,29 @@ test('runDailyPostSlot posts to due groups, saves TRACKED & PENDING_APPROVAL, an
   assert.equal(store.listPosts().some((p) => p.groupId === g3.id && p.status === 'PENDING_APPROVAL'), true);
   assert.equal(store.listPosts().some((p) => p.groupId === g2.id), false);
   assert.equal(store.listPosts().some((p) => p.groupId === g1.id), false);
+
+  // Moderated group g3 must be automatically disabled so next day will NOT post to it again
+  const g3After = store.listGroups().find((g) => g.id === g3.id);
+  assert.equal(g3After.enabled, false);
+  assert.ok(g3After.disabledReason);
+
+  let nextDayCalls = 0;
+  const wfNextDay = new WorkflowRunner({
+    store,
+    browserManager,
+    adapter: {
+      postDiscussionToGroup: async () => {
+        nextDayCalls += 1;
+        return { status: 'TRACKED', postUrl: 'https://www.facebook.com/groups/g3/posts/200' };
+      },
+    },
+    queue,
+    sleep: async () => {},
+    rng: () => 0.5,
+    now: () => new Date(2026, 11, 17, 8, 30, 0).getTime(),
+  });
+  await wfNextDay.runDailyPostSlot('08:30');
+  assert.equal(nextDayCalls, 0, 'Auto-disabled moderated group must not be posted to on the next day');
 });
 
 test('runNotificationAndReplyScan promotes pending approval, replies to customer only, and skips own accounts', async () => {
