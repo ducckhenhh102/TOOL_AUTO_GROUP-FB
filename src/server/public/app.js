@@ -881,14 +881,7 @@ function renderGroupAccountTabs() {
     postAccBtn.title = activeAcc ? `Chỉ chạy đăng bài cho ${activeAcc.name} vào các nhóm của nick này` : '';
   }
   if (banner) {
-    if (!isAllView && activeAcc) {
-      banner.classList.remove('hidden');
-      banner.innerHTML = `
-        <span>🔒 Đang quản lý riêng cho <b>${esc(activeAcc.name)}</b> — khi chạy song song, nick này <b>chỉ đăng bài vào đúng danh sách nhóm bên dưới</b>, tuyệt đối không đăng sang nhóm của nick khác.</span>
-      `;
-    } else {
-      banner.classList.add('hidden');
-    }
+    banner.classList.add('hidden');
   }
 }
 

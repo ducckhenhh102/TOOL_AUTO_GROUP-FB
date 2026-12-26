@@ -37,19 +37,25 @@
           <span class="nav-label">Tổng quan</span>
         </button>
 
-        <div class="nav-group-label">Thiết lập (1 → 3)</div>
+        <div class="nav-group-label">Cấu hình</div>
         <button class="nav-btn" data-tab="accounts">
-          <span class="nav-step-num">1</span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          </span>
           <span class="nav-label">Tài khoản</span>
           <span class="nav-count" id="nav-count-accounts">0</span>
         </button>
         <button class="nav-btn" data-tab="groups">
-          <span class="nav-step-num">2</span>
-          <span class="nav-label">Nhóm từng nick</span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          </span>
+          <span class="nav-label">Nhóm</span>
           <span class="nav-count" id="nav-count-groups">0</span>
         </button>
         <button class="nav-btn" data-tab="templates">
-          <span class="nav-step-num">3</span>
+          <span class="nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          </span>
           <span class="nav-label">Mẫu nội dung</span>
           <span class="nav-count" id="nav-count-templates">0</span>
         </button>
@@ -102,8 +108,7 @@
           <section class="tab-panel active" id="tab-overview">
             <header class="page-head">
               <div>
-                <h1>Bảng điều hành hôm nay</h1>
-                <p class="page-sub">Bấm nhanh 1 trong 3 nút dưới nếu muốn chạy ngay, hoặc để tool tự chạy đúng giờ</p>
+                <h1>Tổng quan</h1>
               </div>
             </header>
 
@@ -168,18 +173,16 @@
           <section class="tab-panel" id="tab-accounts">
             <header class="page-head">
               <div>
-                <h1>Bước 1: Tài khoản Facebook</h1>
-                <p class="page-sub">Thêm nick và đăng nhập 1 lần. Mặc định tất cả nick dùng IP mạng nhà; có thể gắn Proxy riêng từng nick nếu cần.</p>
+                <h1>Tài khoản Facebook</h1>
               </div>
             </header>
 
             <div class="card card-accent">
               <form id="form-add-account" class="inline-form">
-                <input type="text" id="acc-name-input" placeholder="Đặt tên nick dễ nhớ (ví dụ: Quang Đức, Nick Phụ 2)" required />
-                <input type="text" id="acc-proxy-input" placeholder="Proxy (để trống nếu dùng IP mạng nhà)" autocomplete="off" />
+                <input type="text" id="acc-name-input" placeholder="Tên nick (ví dụ: Quang Đức)" required />
+                <input type="text" id="acc-proxy-input" placeholder="Proxy (tùy chọn — để trống dùng IP mạng nhà)" autocomplete="off" />
                 <button type="submit" class="btn btn-primary">+ Thêm nick</button>
               </form>
-              <p class="help-text" style="margin-top:8px;">Mẹo: Cứ để trống ô Proxy để chạy thẳng bằng IP mạng nhà. Nếu muốn dùng Proxy riêng cho nick nào thì dán dạng <code>ip:port:user:pass</code> hoặc <code>socks5://user:pass@ip:port</code>.</p>
             </div>
 
             <div class="cards-grid accounts-grid" id="accounts-list"></div>
@@ -189,8 +192,7 @@
           <section class="tab-panel" id="tab-groups">
             <header class="page-head">
               <div>
-                <h1>Bước 2: Nhóm của từng nick</h1>
-                <p class="page-sub">Chọn nick ở bên dưới để quét và bật/tắt nhóm riêng — nick nào chỉ đăng đúng nhóm của nick đó</p>
+                <h1>Nhóm</h1>
               </div>
               <div class="actions-row">
                 <button type="button" class="btn btn-outline" id="btn-scan-all-groups">
@@ -295,8 +297,7 @@
           <section class="tab-panel" id="tab-templates">
             <header class="page-head">
               <div>
-                <h1>Bước 3: Mẫu chữ &amp; ảnh</h1>
-                <p class="page-sub">Quản lý nội dung đăng bài, câu trả lời khách và câu bình luận lại bài cũ</p>
+                <h1>Mẫu nội dung</h1>
               </div>
               <div class="actions-row">
                 <button type="button" class="btn btn-primary" id="btn-open-tpl-modal">+ Thêm mẫu mới</button>
@@ -320,8 +321,7 @@
           <section class="tab-panel" id="tab-posts">
             <header class="page-head">
               <div>
-                <h1>Bài viết đang theo dõi</h1>
-                <p class="page-sub">Tự động cập nhật khi đăng xong hoặc khi quản trị viên duyệt bài</p>
+                <h1>Bài đã đăng</h1>
               </div>
             </header>
 
@@ -375,7 +375,6 @@
             <header class="page-head">
               <div>
                 <h1>Lịch chạy &amp; Cài đặt</h1>
-                <p class="page-sub">Chọn nhanh chế độ mẫu bên dưới hoặc đặt khung giờ 24h rồi bấm Lưu cài đặt</p>
               </div>
               <div class="pill-tabs" id="settings-mode-tabs" role="tablist" aria-label="Chế độ xem cài đặt">
                 <button type="button" class="pill-tab active" data-mode="basic">✨ Cơ bản (Dễ dùng)</button>
