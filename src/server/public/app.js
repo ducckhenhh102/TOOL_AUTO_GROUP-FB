@@ -664,18 +664,28 @@ function renderAccounts() {
           ${a.statusNote ? `<p class="net-warn-line">${esc(a.statusNote)}</p>` : ''}
 
           <div class="account-actions-stack">
-            <div class="account-actions-primary">
-              <button class="btn btn-primary btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/open')">Mở Chrome đăng nhập</button>
-              <button class="btn btn-ok btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/finish')">Xác nhận đã đăng nhập</button>
-              <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'check')">Kiểm tra nick</button>
-              ${a.status === 'NEEDS_ATTENTION' || a.status === 'PAUSED' ? `<button class="btn btn-warn btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'resume')">Tiếp tục</button>` : ''}
-            </div>
-            <div class="account-actions-secondary">
-              <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="checkAccountIpUi(this.dataset.id)" ${isCheckingIp ? 'disabled' : ''}>${isCheckingIp ? 'Đang kiểm tra IP...' : 'Kiểm tra IP'}</button>
-              <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="toggleProxyEditor(this.dataset.id)">${isEditorOpen ? 'Ẩn cấu hình mạng' : 'Cấu hình Proxy / IP'}</button>
-              <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" data-next="${a.enabled !== false ? '0' : '1'}" onclick="toggleAccountEnabled(this.dataset.id, this.dataset.next === '1')">${a.enabled !== false ? 'Tắt nick' : 'Bật nick'}</button>
-              <button class="btn btn-soft-danger btn-sm" data-id="${esc(a.id)}" onclick="deleteAccount(this.dataset.id)">Xóa</button>
-            </div>
+            ${
+              a.status === 'NOT_LOGGED_IN'
+                ? `<div class="account-actions-primary">
+                    <button class="btn btn-primary btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/open')">1. Mở Chrome đăng nhập</button>
+                    <button class="btn btn-ok btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/finish')">2. Xác nhận đã đăng nhập</button>
+                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="toggleProxyEditor(this.dataset.id)">${isEditorOpen ? 'Ẩn Proxy' : 'Gắn Proxy / IP'}</button>
+                    <button class="btn btn-soft-danger btn-sm" data-id="${esc(a.id)}" onclick="deleteAccount(this.dataset.id)">Xóa</button>
+                  </div>`
+                : `<div class="account-actions-primary">
+                    <button class="btn btn-primary btn-sm" data-id="${esc(a.id)}" onclick="openGroupsForAccount(this.dataset.id)">Quản lý nhóm của nick →</button>
+                    ${a.status === 'NEEDS_ATTENTION' || a.status === 'PAUSED' ? `<button class="btn btn-warn btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'resume')">Tiếp tục chạy</button>` : ''}
+                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="checkAccountIpUi(this.dataset.id)" ${isCheckingIp ? 'disabled' : ''}>${isCheckingIp ? 'Đang kiểm tra IP...' : 'Kiểm tra IP'}</button>
+                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="toggleProxyEditor(this.dataset.id)">${isEditorOpen ? 'Ẩn Proxy' : 'Proxy / IP'}</button>
+                  </div>
+                  <div class="account-actions-secondary">
+                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'check')">Kiểm tra nick</button>
+                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/open')">Đăng nhập lại</button>
+                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/finish')">Xác nhận đăng nhập</button>
+                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" data-next="${a.enabled !== false ? '0' : '1'}" onclick="toggleAccountEnabled(this.dataset.id, this.dataset.next === '1')">${a.enabled !== false ? 'Tắt nick' : 'Bật nick'}</button>
+                    <button class="btn btn-soft-danger btn-sm" data-id="${esc(a.id)}" onclick="deleteAccount(this.dataset.id)">Xóa</button>
+                  </div>`
+            }
           </div>
           ${isEditorOpen ? renderProxyEditorHtml(a, draft) : ''}
         </div>`;
@@ -715,6 +725,11 @@ function getAccountScanState(accountId) {
   }
   return scannedByAccount.get(accountId);
 }
+
+window.openGroupsForAccount = (accountId) => {
+  window.selectGroupAccountTab(accountId);
+  window.switchTab('groups');
+};
 
 window.selectGroupAccountTab = (accountId) => {
   activeGroupAccountTab = accountId || '';
@@ -1178,9 +1193,9 @@ function renderLogs(logs) {
   const box = document.getElementById('log-list');
   if (!filtered.length) {
     const emptyText = logs.length
-      ? 'Chưa có nhật ký nào khớp bộ lọc đang chọn.'
-      : 'Chưa có nhật ký hoạt động nào.';
-    box.innerHTML = `<div class="log-line"><span class="log-time">--:--:--</span><span>${emptyText}</span></div>`;
+      ? 'Chưa có hoạt động nào khớp bộ lọc đang chọn.'
+      : 'Chưa có hoạt động nào hôm nay.';
+    box.innerHTML = `<div class="log-line"><span class="log-dot"></span><span class="log-msg">${emptyText}</span></div>`;
     return;
   }
   box.innerHTML = [...filtered]
@@ -1189,10 +1204,65 @@ function renderLogs(logs) {
     .map((l) => {
       const accName = l.accountId ? accMap.get(l.accountId) : '';
       const timeStr = new Date(l.ts).toLocaleTimeString('vi-VN');
-      return `<div class="log-line log-${esc(l.level || 'info')}"><span class="log-time">[${esc(timeStr)}]</span>${accName ? `<span class="log-acc">[${esc(accName)}]</span>` : ''}<span>${esc(l.message)}</span></div>`;
+      return `<div class="log-line log-${esc(l.level || 'info')}"><span class="log-dot"></span><span class="log-time">${esc(timeStr)}</span>${accName ? `<span class="log-acc">${esc(accName)}</span>` : ''}<span class="log-msg">${esc(l.message)}</span></div>`;
     })
     .join('');
 }
+
+// Settings Basic / Advanced mode toggle
+const settingsModeTabs = document.getElementById('settings-mode-tabs');
+if (settingsModeTabs) {
+  settingsModeTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pill-tab');
+    if (!btn) return;
+    const isAdv = btn.dataset.mode === 'advanced';
+    settingsModeTabs.querySelectorAll('.pill-tab').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.settings-advanced-only').forEach((el) => {
+      el.classList.toggle('hidden', !isAdv);
+    });
+  });
+}
+
+// Visual 3-card Template Type Picker synced with #tpl-type
+const TPL_HINTS = {
+  post: {
+    placeholder: 'Ví dụ: {Chào|Xin chào} cả nhà! Bên em đang có xe ghép giá tốt, {liên hệ|gọi ngay} SĐT 0909... {ạ|nhé}!',
+    hint: 'Mẹo: Dùng <code>{A|B}</code> để mỗi lần đăng tool tự chọn ngẫu nhiên 1 từ giúp bài tự nhiên hơn.',
+  },
+  reply: {
+    placeholder: 'Ví dụ: {Dạ chào|Chào} {anh/chị|bạn}, mời {anh/chị|bạn} gọi/nhắn Zalo 0909... để em hỗ trợ ngay {ạ|nhé}!',
+    hint: 'Mẫu này dùng để tự động trả lời ngay khi có khách bình luận vào bài viết của bạn.',
+  },
+  bump: {
+    placeholder: 'Ví dụ: {Up bài|Chấm nhẹ|Đẩy tương tác} cho bài đỡ trôi {ạ|nhé}!',
+    hint: 'Mẫu này dùng để tự bình luận lại vào bài viết cũ của chính bạn cho bài nổi lên đầu nhóm.',
+  },
+};
+
+function syncTemplateTypeUi(val) {
+  const select = document.getElementById('tpl-type');
+  if (select && select.value !== val) select.value = val;
+  document.querySelectorAll('#tpl-type-cards .type-card').forEach((c) => {
+    c.classList.toggle('active', c.dataset.value === val);
+  });
+  const cfg = TPL_HINTS[val] || TPL_HINTS.post;
+  const textarea = document.getElementById('tpl-text');
+  const hintEl = document.getElementById('tpl-context-hint');
+  if (textarea) textarea.placeholder = cfg.placeholder;
+  if (hintEl) hintEl.innerHTML = cfg.hint;
+}
+
+const tplTypeCards = document.getElementById('tpl-type-cards');
+if (tplTypeCards) {
+  tplTypeCards.addEventListener('click', (e) => {
+    const card = e.target.closest('.type-card');
+    if (!card) return;
+    syncTemplateTypeUi(card.dataset.value || 'post');
+  });
+}
+document.getElementById('tpl-type')?.addEventListener('change', (e) => {
+  syncTemplateTypeUi(e.target.value || 'post');
+});
 
 // Pill Tabs (Logs, Templates, Posts)
 const logLevelTabs = document.getElementById('log-level-tabs');
