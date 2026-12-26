@@ -882,7 +882,7 @@ export class FacebookAdapter {
 
     const map = new Map();
 
-    const addCandidate = (rawHref, rawText) => {
+    const addCandidate = (rawHref, rawText, { requireName = false } = {}) => {
       let href = String(rawHref || '').trim();
       if (!href) return;
       if (href.startsWith('/')) href = `https://www.facebook.com${href}`;
@@ -902,18 +902,22 @@ export class FacebookAdapter {
             .trim()
         : '';
 
+      const isRealName = Boolean(firstLine && firstLine.toLowerCase() !== slug && !/^\d{6,}$/.test(firstLine));
+      if (requireName && !isRealName) return;
+
       if (!map.has(canonical)) {
-        map.set(canonical, { url: canonical, name: firstLine || slug });
-      } else if (firstLine) {
+        map.set(canonical, { url: canonical, name: firstLine || slug, _hasRealName: isRealName });
+      } else if (isRealName) {
         const existing = map.get(canonical);
-        if (existing.name === slug || GENERIC_LABELS.test(existing.name)) {
+        if (!existing._hasRealName || existing.name === slug || GENERIC_LABELS.test(existing.name)) {
           existing.name = firstLine;
+          existing._hasRealName = true;
         }
       }
     };
 
     const collectFromJsonNode = (node, depth = 0, seen = new WeakSet()) => {
-      if (!node || typeof node !== 'object' || depth > 14) return;
+      if (!node || typeof node !== 'object' || depth > 24) return;
       if (seen.has(node)) return;
       seen.add(node);
 
@@ -925,8 +929,18 @@ export class FacebookAdapter {
       const typename = node.__typename;
       const joinState = typeof node.viewer_join_state === 'string' ? node.viewer_join_state.toUpperCase() : '';
       const isExplicitNonMember = Boolean(joinState) && !['MEMBER', 'ADMIN', 'MODERATOR'].includes(joinState);
+      const groupName =
+        typeof node.name === 'string' && node.name.trim()
+          ? node.name.trim()
+          : typeof node.group_name === 'string' && node.group_name.trim()
+            ? node.group_name.trim()
+            : '';
 
-      if (!isExplicitNonMember && (typename === 'Group' || (typeof node.url === 'string' && /\/groups\/[^/?#]+/i.test(node.url) && typeof node.name === 'string'))) {
+      if (
+        !isExplicitNonMember &&
+        groupName &&
+        (typename === 'Group' || (typeof node.url === 'string' && /\/groups\/[^/?#]+/i.test(node.url)))
+      ) {
         const urlCandidate =
           typeof node.url === 'string' && /\/groups\//i.test(node.url)
             ? node.url
@@ -934,7 +948,7 @@ export class FacebookAdapter {
               ? `/groups/${node.id}/`
               : '';
         if (urlCandidate) {
-          addCandidate(urlCandidate, typeof node.name === 'string' ? node.name : '');
+          addCandidate(urlCandidate, groupName, { requireName: true });
         }
       }
 
@@ -983,6 +997,8 @@ export class FacebookAdapter {
       const collectDom = async () => {
         const rawItems = await page
           .evaluate(() => {
+            const GENERIC =
+              /^(xem nhóm|view group|truy cập nhóm|visit group|đã tham gia|joined|mở nhóm|rời khỏi nhóm|leave group|ghim nhóm|pin group|bỏ ghim|unpin|xem tất cả|see all|xem thêm|see more|tùy chọn khác|more)$/i;
             const roots = [];
             const mainEl = document.querySelector('[role="main"]');
             if (mainEl) roots.push(mainEl);
@@ -992,17 +1008,44 @@ export class FacebookAdapter {
             }
             if (roots.length === 0) roots.push(document.body);
 
+            const extractSlug = (href) => {
+              const m = String(href || '').match(/\/groups\/([^/?#]+)/i);
+              return m ? m[1].toLowerCase() : '';
+            };
+
             const out = [];
             for (const root of roots) {
               const links = Array.from(root.querySelectorAll('a[href*="/groups/"]'));
               for (const a of links) {
                 const rawHref = a.getAttribute('href') || '';
+                const slug = extractSlug(rawHref);
                 let text = (a.innerText || a.getAttribute('aria-label') || a.getAttribute('title') || '').trim();
-                if (!text) {
-                  const card = a.closest('[role="listitem"]') || a.parentElement;
-                  if (card) {
-                    const heading = card.querySelector('h1, h2, h3, h4, strong, span[dir="auto"]');
-                    if (heading) text = (heading.innerText || '').trim();
+                if (!text || GENERIC.test(text)) {
+                  const imgAlt = (a.querySelector('img[alt]')?.getAttribute('alt') || '').trim();
+                  if (imgAlt && !GENERIC.test(imgAlt)) text = imgAlt;
+                }
+                if (!text || GENERIC.test(text)) {
+                  // Walk up to the enclosing single-group card (max 4 levels) to find its real title
+                  let card = a.parentElement;
+                  for (let step = 0; step < 4 && card && card !== root; step++) {
+                    const slugsInCard = new Set(
+                      Array.from(card.querySelectorAll('a[href*="/groups/"]'))
+                        .map((x) => extractSlug(x.getAttribute('href')))
+                        .filter(Boolean)
+                    );
+                    if (slugsInCard.size > 1) break;
+                    const candidates = Array.from(
+                      card.querySelectorAll('a[href*="/groups/"], h1, h2, h3, h4, strong, span[dir="auto"]')
+                    );
+                    for (const el of candidates) {
+                      const t = (el.innerText || el.getAttribute('aria-label') || '').trim().split(/\r?\n/)[0]?.trim() || '';
+                      if (t && !GENERIC.test(t) && t.toLowerCase() !== slug) {
+                        text = t;
+                        break;
+                      }
+                    }
+                    if (text && !GENERIC.test(text)) break;
+                    card = card.parentElement;
                   }
                 }
                 out.push({ rawHref, text });
@@ -1014,6 +1057,24 @@ export class FacebookAdapter {
 
         for (const item of rawItems) {
           addCandidate(item.rawHref, item.text);
+        }
+      };
+
+      const collectEmbeddedJson = async () => {
+        const jsonTexts = await page
+          .evaluate(() =>
+            Array.from(document.querySelectorAll('script[type="application/json"]'))
+              .map((s) => s.textContent || '')
+              .filter((t) => t.includes('"Group"') || t.includes('/groups/'))
+              .slice(0, 60)
+          )
+          .catch(() => []);
+        for (const raw of jsonTexts) {
+          try {
+            collectFromJsonNode(JSON.parse(raw));
+          } catch {
+            // ignore non-standard script payload
+          }
         }
       };
 
@@ -1119,6 +1180,7 @@ export class FacebookAdapter {
         await humanPause(page, 1000, 1600);
       }
 
+      await collectEmbeddedJson();
       await expandSeeMoreButtons();
       await collectDom();
 
@@ -1169,7 +1231,12 @@ export class FacebookAdapter {
       }
       await collectDom();
 
-      return Array.from(map.values());
+      const allEntries = Array.from(map.values());
+      const hasNamedEntries = allEntries.some((e) => e._hasRealName);
+      const cleanedEntries = hasNamedEntries
+        ? allEntries.filter((e) => e._hasRealName || !/^\d{6,}$/.test(e.name))
+        : allEntries;
+      return cleanedEntries.map(({ url, name }) => ({ url, name }));
     } finally {
       page.off('response', onResponse);
     }

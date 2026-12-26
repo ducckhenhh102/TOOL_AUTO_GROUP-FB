@@ -119,6 +119,7 @@ test('FacebookAdapter.scanJoinedGroups captures lazy-loaded virtualized lists, S
               { __typename: 'Group', id: '7001', name: 'Nhóm GraphQL Một', url: 'https://www.facebook.com/groups/7001/', viewer_join_state: 'MEMBER' },
               { __typename: 'Group', id: '7002', name: 'Nhóm GraphQL Hai', url: 'https://www.facebook.com/groups/7002/', viewer_join_state: 'ADMIN' },
               { __typename: 'Group', id: '7003', name: 'Nhóm Gợi Ý Không Tham Gia', url: 'https://www.facebook.com/groups/7003/', viewer_join_state: 'CAN_REQUEST' },
+              { __typename: 'Group', id: '999888777666' },
             ],
           },
         },
@@ -196,6 +197,7 @@ test('FacebookAdapter.scanJoinedGroups captures lazy-loaded virtualized lists, S
       assert.ok(urls.has('https://www.facebook.com/groups/7001'), 'Must capture GraphQL MEMBER group');
       assert.ok(urls.has('https://www.facebook.com/groups/7002'), 'Must capture GraphQL ADMIN group');
       assert.ok(!urls.has('https://www.facebook.com/groups/7003'), 'Must skip CAN_REQUEST non-member group');
+      assert.ok(!urls.has('https://www.facebook.com/groups/999888777666'), 'Must skip nameless GraphQL Group stub');
     });
   } finally {
     await bm.closeAll();
