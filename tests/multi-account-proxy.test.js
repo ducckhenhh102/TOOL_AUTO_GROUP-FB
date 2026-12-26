@@ -864,7 +864,7 @@ test('WorkflowRunner.runDailyPostSlot staggers scheduled multi-account starts, s
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-wf-stagger-post-'));
   const store = new Store(dir);
   await store.init();
-  store.updateSettings({ accountStaggerMinSec: 30, accountStaggerMaxSec: 90 });
+  store.updateSettings({ accountStaggerMinSec: 30, accountStaggerMaxSec: 90, maxPostsPerGroupPerDay: 0 });
   store.upsertAccount({ id: 'a1', name: 'Nick 1', status: 'READY' });
   store.upsertAccount({ id: 'a2', name: 'Nick 2', status: 'READY' });
   store.upsertAccount({ id: 'a3', name: 'Nick 3', status: 'READY' });
@@ -944,7 +944,7 @@ test('WorkflowRunner.runAutoBump staggers scheduled multi-account bumps and skip
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-wf-stagger-bump-'));
   const store = new Store(dir);
   await store.init();
-  store.updateSettings({ accountStaggerMinSec: 30, accountStaggerMaxSec: 90 });
+  store.updateSettings({ accountStaggerMinSec: 30, accountStaggerMaxSec: 90, maxPostsPerGroupPerDay: 0 });
 
   const nowMs = new Date(2026, 11, 16, 18, 0, 0).getTime();
   const h = 3600_000;

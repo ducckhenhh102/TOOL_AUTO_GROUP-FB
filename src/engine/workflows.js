@@ -166,6 +166,7 @@ export class WorkflowRunner {
           label: `Đăng bài lượt ${effectiveSlot}`,
           run: async () => {
             const completedKeys = this.store.getCompletedSlotKeys();
+            const onePerGroupPerDay = (settings.maxPostsPerGroupPerDay ?? 1) === 1;
             // Strictly scope to ONLY groups owned by this exact account
             const accOwnGroups = this.store.listGroups().filter((g) => g.accountId === acc.id && g.enabled !== false);
             const rawDue = selectDueGroupsForSlot(accOwnGroups, acc.id, dateKey, effectiveSlot, completedKeys, this.rng);
@@ -175,6 +176,9 @@ export class WorkflowRunner {
               const norm = normalizeGroupUrl(g.url) || g.url;
               if (seenUrls.has(norm)) return false;
               seenUrls.add(norm);
+              if (onePerGroupPerDay && this.store.hasPostedGroupOnDate(acc.id, g.id, g.url, dateKey)) {
+                return false;
+              }
               return !this.store.hasPostedInSlotOrCooldown(acc.id, g.id, g.url, dateKey, effectiveSlot, this.now(), 60);
             });
             if (dueGroups.length === 0) return;
@@ -187,9 +191,14 @@ export class WorkflowRunner {
                 const grp = dueGroups[i];
                 if (!grp || grp.accountId !== acc.id) continue;
                 const normUrl = normalizeGroupUrl(grp.url) || grp.url;
-                const lockKey = `${acc.id}:${normUrl}:${dateKey}:${effectiveSlot}`;
+                const lockKey = onePerGroupPerDay
+                  ? `${acc.id}:${normUrl}:${dateKey}`
+                  : `${acc.id}:${normUrl}:${dateKey}:${effectiveSlot}`;
+                const alreadyToday =
+                  onePerGroupPerDay && this.store.hasPostedGroupOnDate(acc.id, grp.id, grp.url, dateKey);
                 if (
                   this._inFlightPostKeys.has(lockKey) ||
+                  alreadyToday ||
                   this.store.hasPostedInSlotOrCooldown(acc.id, grp.id, grp.url, dateKey, effectiveSlot, this.now(), 60)
                 ) {
                   summary.skipped += 1;
@@ -197,7 +206,9 @@ export class WorkflowRunner {
                     level: 'info',
                     accountId: acc.id,
                     flow: 'post',
-                    message: `Bỏ qua "${grp.name}" vì nick này đã đăng trong khung giờ ${effectiveSlot}.`,
+                    message: alreadyToday
+                      ? `Bỏ qua "${grp.name}" vì hôm nay nhóm này đã đăng rồi.`
+                      : `Bỏ qua "${grp.name}" vì nick này đã đăng trong khung giờ ${effectiveSlot}.`,
                   });
                   continue;
                 }

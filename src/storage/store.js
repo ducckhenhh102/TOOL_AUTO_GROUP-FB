@@ -36,6 +36,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   maxBumpsPerPost: 1,
   maxBumpsPerGroupPerDay: 1,
   maxPostsPerDay: 45,
+  maxPostsPerGroupPerDay: 1,
   maxRepliesPerDay: 50,
   maxBumpsPerDay: 15,
   autoDisableModeratedGroups: true,
@@ -640,11 +641,43 @@ export class Store extends EventEmitter {
 
   markSlotDone(groupId, dateKey, slot, accountId = '', groupUrl = '') {
     this.data.completedSlots[`${groupId}:${dateKey}:${slot}`] = Date.now();
+    this.data.completedSlots[`${groupId}:${dateKey}`] = Date.now();
     const normUrl = normalizeGroupUrl(groupUrl);
     if (accountId && normUrl) {
       this.data.completedSlots[`acc:${accountId}:${normUrl}:${dateKey}:${slot}`] = Date.now();
+      this.data.completedSlots[`acc:${accountId}:${normUrl}:${dateKey}`] = Date.now();
     }
     this._scheduleSave();
+  }
+
+  hasPostedGroupOnDate(accountId, groupId, groupUrl, dateKey) {
+    if (groupId && this.data.completedSlots[`${groupId}:${dateKey}`]) return true;
+    const normUrl = normalizeGroupUrl(groupUrl);
+    if (accountId && normUrl && this.data.completedSlots[`acc:${accountId}:${normUrl}:${dateKey}`]) {
+      return true;
+    }
+    const idPrefix = groupId ? `${groupId}:${dateKey}:` : '';
+    const urlPrefix = accountId && normUrl ? `acc:${accountId}:${normUrl}:${dateKey}:` : '';
+    for (const key of Object.keys(this.data.completedSlots)) {
+      if ((idPrefix && key.startsWith(idPrefix)) || (urlPrefix && key.startsWith(urlPrefix))) {
+        return true;
+      }
+    }
+    const postedToday = this.data.posts.some((p) => {
+      if (!p || p.accountId !== accountId) return false;
+      const pUrl = normalizeGroupUrl(p.groupUrl || p.postUrl);
+      const sameGroup = (groupId && p.groupId === groupId) || (normUrl && pUrl && pUrl === normUrl);
+      if (!sameGroup) return false;
+      if (p.slotKey && p.slotKey.startsWith(`${dateKey}:`)) return true;
+      return p.createdAt ? getLocalDateKey(new Date(p.createdAt)) === dateKey : false;
+    });
+    if (postedToday) return true;
+    return this.data.groups.some((g) => {
+      if (!g || g.accountId !== accountId || !g.lastPostedAt) return false;
+      const gUrl = normalizeGroupUrl(g.url);
+      const sameGroup = (groupId && g.id === groupId) || (normUrl && gUrl && gUrl === normUrl);
+      return sameGroup && getLocalDateKey(new Date(g.lastPostedAt)) === dateKey;
+    });
   }
 
   hasPostedInSlotOrCooldown(accountId, groupId, groupUrl, dateKey, slot, nowMs = Date.now(), cooldownMinutes = 60) {

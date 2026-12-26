@@ -59,10 +59,21 @@ test('Strictly blocks 2 posts to same group in same slot even across concurrent 
   await wf.runDailyPostSlot('08:30');
   assert.equal(getCalls(), 1);
 
-  // 4. Next slot (14:00) -> allowed to post 1 time
+  // 4. Next slot (14:00) on the SAME day -> skipped because maxPostsPerGroupPerDay defaults to 1!
   fakeNow = new Date(2026, 11, 16, 14, 2, 0).getTime();
   await wf.runDailyPostSlot('14:00');
+  assert.equal(getCalls(), 1);
+
+  // 5. Next day (2026-12-17 08:30) -> allowed to post 1 time again!
+  fakeNow = new Date(2026, 11, 17, 8, 30, 0).getTime();
+  await wf.runDailyPostSlot('08:30');
   assert.equal(getCalls(), 2);
+
+  // 6. If user explicitly disables 1-post/group/day (maxPostsPerGroupPerDay: 0), afternoon slot is allowed
+  store.updateSettings({ maxPostsPerGroupPerDay: 0 });
+  fakeNow = new Date(2026, 11, 17, 14, 2, 0).getTime();
+  await wf.runDailyPostSlot('14:00');
+  assert.equal(getCalls(), 3);
 });
 
 test('Manual post at 08:25 binds to 08:30 slot so scheduled 08:30 does not double-post', async () => {

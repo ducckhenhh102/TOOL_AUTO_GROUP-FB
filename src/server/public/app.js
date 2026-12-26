@@ -1041,6 +1041,8 @@ function renderGroups() {
       const normUrl = normalizeGroupUrlClient(g.url);
       const isDup = g.enabled !== false && (dupSet.has(g.url) || (normUrl && dupSet.has(normUrl)));
       const isChecked = selectedGroupIds.has(g.id);
+      const postedToday =
+        Boolean(g.lastPostedAt) && new Date(g.lastPostedAt).toDateString() === new Date().toDateString();
       return `
     <tr>
       <td>
@@ -1052,7 +1054,10 @@ function renderGroups() {
         ${!g.enabled && g.disabledReason ? `<div><span class="badge-dup">🔒 Tự tắt: ${esc(g.disabledReason)}</span></div>` : ''}
       </td>
       <td><span class="acc-pill">${esc(accMap.get(g.accountId) || 'Chưa gán')}</span></td>
-      <td style="font-variant-numeric:tabular-nums;">${fmtTime(g.lastPostedAt)}</td>
+      <td style="font-variant-numeric:tabular-nums;">
+        ${fmtTime(g.lastPostedAt)}
+        ${postedToday ? '<div><span class="approved-tag">✓ Đã đăng hôm nay</span></div>' : ''}
+      </td>
       <td>
         <div class="switch-cell">
           <label class="switch switch-sm" title="${g.enabled ? 'Tắt nhóm này' : 'Bật nhóm này'}">
@@ -1351,6 +1356,8 @@ function renderSettings() {
   document.getElementById('set-stagger-min').value = s.accountStaggerMinSec ?? 30;
   document.getElementById('set-stagger-max').value = s.accountStaggerMaxSec ?? 90;
   document.getElementById('set-strict-ip').checked = Boolean(s.strictIpIsolation);
+  const onePerGroupEl = document.getElementById('set-one-post-per-group-day');
+  if (onePerGroupEl) onePerGroupEl.checked = (s.maxPostsPerGroupPerDay ?? 1) === 1;
   const autoDisableEl = document.getElementById('set-auto-disable-moderated');
   if (autoDisableEl) autoDisableEl.checked = s.autoDisableModeratedGroups !== false;
   document.getElementById('set-limit-posts').value = s.maxPostsPerDay ?? 45;
@@ -2368,6 +2375,7 @@ document.getElementById('form-settings').onsubmit = async (e) => {
       accountStaggerMinSec: Number(document.getElementById('set-stagger-min').value),
       accountStaggerMaxSec: Number(document.getElementById('set-stagger-max').value),
       strictIpIsolation: document.getElementById('set-strict-ip').checked,
+      maxPostsPerGroupPerDay: document.getElementById('set-one-post-per-group-day')?.checked !== false ? 1 : 0,
       autoDisableModeratedGroups: document.getElementById('set-auto-disable-moderated')?.checked !== false,
       maxPostsPerDay: Number(document.getElementById('set-limit-posts').value),
       maxRepliesPerDay: Number(document.getElementById('set-limit-replies').value),

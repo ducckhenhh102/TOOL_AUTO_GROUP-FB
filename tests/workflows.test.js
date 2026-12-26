@@ -249,8 +249,8 @@ test('runDailyPostSlot runs accounts in parallel and strictly posts each account
     'https://www.facebook.com/groups/acc2-only-2',
   ]);
 
-  // Advance to 14:00 slot; scoped single-account manual post must NOT touch other accounts
-  fakeNow = new Date(2026, 11, 27, 14, 0, 0).getTime();
+  // Advance to next day; scoped single-account manual post must NOT touch other accounts
+  fakeNow = new Date(2026, 11, 28, 14, 0, 0).getTime();
   postedByAccount.a1.length = 0;
   postedByAccount.a2.length = 0;
   await wf.runDailyPostSlot('14:00', { manual: true, accountId: 'a1' });
