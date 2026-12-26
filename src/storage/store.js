@@ -39,6 +39,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   maxPostsPerGroupPerDay: 1,
   maxRepliesPerDay: 50,
   maxBumpsPerDay: 15,
+  crossCommentEnabled: true,
+  crossCommentWindowHours: 120,
+  crossCommentDelayMinutes: 10,
+  crossCommentMaxPerPost: 2,
+  crossCommentMaxPerDay: 25,
   autoDisableModeratedGroups: true,
   headless: false,
   masterPaused: false,
@@ -107,6 +112,7 @@ function createEmptyDb() {
     repliedComments: {},
     completedSlots: {},
     bumpedGroupDates: {},
+    crossCommentHistory: {},
     dailyStats: {},
     logs: [],
   };
@@ -178,6 +184,7 @@ export class Store extends EventEmitter {
         repliedComments: loaded.repliedComments || {},
         completedSlots: loaded.completedSlots || {},
         bumpedGroupDates: loaded.bumpedGroupDates || {},
+        crossCommentHistory: loaded.crossCommentHistory || {},
         dailyStats: loaded.dailyStats || {},
         logs: Array.isArray(loaded.logs) ? loaded.logs.slice(-500) : [],
       };
@@ -565,8 +572,10 @@ export class Store extends EventEmitter {
       slotKey: input.slotKey || '',
       bumpEnabled: input.bumpEnabled !== false,
       bumpCount: input.bumpCount || 0,
+      crossCommentCount: input.crossCommentCount || 0,
       replyCount: input.replyCount || 0,
       lastBumpedAt: input.lastBumpedAt || null,
+      lastCrossCommentedAt: input.lastCrossCommentedAt || null,
       lastCustomerCommentAt: input.lastCustomerCommentAt || null,
       lastScannedAt: input.lastScannedAt || 0,
       createdAt: input.createdAt || now,
@@ -711,9 +720,20 @@ export class Store extends EventEmitter {
     return new Set(Object.keys(this.data.bumpedGroupDates));
   }
 
+  markCrossCommented(postId, commenterAccountId, dateKey) {
+    const now = Date.now();
+    this.data.crossCommentHistory[`${postId}:${commenterAccountId}:${dateKey}`] = now;
+    this.data.crossCommentHistory[`post:${postId}:${dateKey}`] = now;
+    this._scheduleSave();
+  }
+
+  getCrossCommentKeys() {
+    return new Set(Object.keys(this.data.crossCommentHistory || {}));
+  }
+
   getDailyStats(accountId, dateKey = getLocalDateKey()) {
     const key = `${accountId}:${dateKey}`;
-    return { posts: 0, replies: 0, bumps: 0, ...(this.data.dailyStats[key] || {}) };
+    return { posts: 0, replies: 0, bumps: 0, crossComments: 0, ...(this.data.dailyStats[key] || {}) };
   }
 
   incrementDailyStat(accountId, kind, dateKey = getLocalDateKey()) {
@@ -722,6 +742,7 @@ export class Store extends EventEmitter {
     if (kind === 'post') cur.posts += 1;
     if (kind === 'reply') cur.replies += 1;
     if (kind === 'bump') cur.bumps += 1;
+    if (kind === 'crossComment') cur.crossComments += 1;
     this.data.dailyStats[key] = cur;
     this._emitState();
     return cur;

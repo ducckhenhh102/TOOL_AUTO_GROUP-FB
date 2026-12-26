@@ -285,16 +285,70 @@ export function selectFallbackSweepPosts(posts, nowMs, settings) {
 }
 
 /**
+ * Selects tracked posts authored by SIBLING accounts eligible for cross-commenting
+ * by `commenterAccountId` on `dateKey`.
+ * Prioritizes posts in groups where `commenterAccountId` is also a member, then quietest posts first.
+ * @param {Array<object>} posts
+ * @param {string} commenterAccountId
+ * @param {Set<string>} commenterGroupUrls
+ * @param {string} dateKey
+ * @param {Set<string>} crossCommentKeys
+ * @param {number} nowMs
+ * @param {object} settings
+ * @returns {Array<object>}
+ */
+export function selectCrossCommentCandidatesForAccount(
+  posts,
+  commenterAccountId,
+  commenterGroupUrls,
+  dateKey,
+  crossCommentKeys,
+  nowMs,
+  settings
+) {
+  const windowMs = (settings?.crossCommentWindowHours ?? 120) * 3600_000;
+  const delayMs = Math.max(0, settings?.crossCommentDelayMinutes ?? 10) * 60_000;
+  const maxPerPost = settings?.crossCommentMaxPerPost ?? 2;
+
+  const eligible = (posts || []).filter((p) => {
+    if (!p || !p.postUrl) return false;
+    if (p.accountId === commenterAccountId) return false;
+    if (p.status !== 'TRACKED' || p.bumpEnabled === false) return false;
+    if ((p.crossCommentCount || 0) >= maxPerPost) return false;
+    if (crossCommentKeys?.has(`${p.id}:${commenterAccountId}:${dateKey}`)) return false;
+    if (crossCommentKeys?.has(`post:${p.id}:${dateKey}`)) return false;
+    const ageMs = nowMs - (p.createdAt || 0);
+    if (ageMs < delayMs || ageMs > windowMs) return false;
+    return true;
+  });
+
+  const isSharedGroup = (p) => {
+    if (!commenterGroupUrls || commenterGroupUrls.size === 0) return false;
+    const norm = normalizeGroupUrl(p.groupUrl || p.postUrl);
+    return Boolean(norm && commenterGroupUrls.has(norm));
+  };
+
+  return eligible.sort((a, b) => {
+    const sharedDiff = Number(isSharedGroup(b)) - Number(isSharedGroup(a));
+    if (sharedDiff !== 0) return sharedDiff;
+    const actA = Math.max(a.createdAt || 0, a.lastCrossCommentedAt || 0, a.lastBumpedAt || 0);
+    const actB = Math.max(b.createdAt || 0, b.lastCrossCommentedAt || 0, b.lastBumpedAt || 0);
+    return actA - actB;
+  });
+}
+
+/**
  * Checks whether an account still has daily quota for `kind`.
- * @param {{ posts: number, replies: number, bumps: number }} dailyStats
- * @param {'post' | 'reply' | 'bump'} kind
- * @param {{ maxPostsPerDay: number, maxRepliesPerDay: number, maxBumpsPerDay: number }} limits
+ * @param {{ posts: number, replies: number, bumps: number, crossComments?: number }} dailyStats
+ * @param {'post' | 'reply' | 'bump' | 'crossComment'} kind
+ * @param {{ maxPostsPerDay: number, maxRepliesPerDay: number, maxBumpsPerDay: number, crossCommentMaxPerDay?: number }} limits
  * @returns {boolean}
  */
 export function hasQuota(dailyStats, kind, limits) {
-  const stats = dailyStats || { posts: 0, replies: 0, bumps: 0 };
+  const stats = dailyStats || { posts: 0, replies: 0, bumps: 0, crossComments: 0 };
   if (kind === 'post') return (stats.posts || 0) < (limits?.maxPostsPerDay ?? 30);
   if (kind === 'reply') return (stats.replies || 0) < (limits?.maxRepliesPerDay ?? 50);
   if (kind === 'bump') return (stats.bumps || 0) < (limits?.maxBumpsPerDay ?? 15);
+  if (kind === 'crossComment') return (stats.crossComments || 0) < (limits?.crossCommentMaxPerDay ?? 25);
   return false;
 }

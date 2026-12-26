@@ -588,6 +588,10 @@ export function createHttpServer({
         workflows.runAutoBump({ manual: true }).catch(() => {});
         return sendJson(res, 202, { ok: true });
       }
+      if (method === 'POST' && pathname === '/api/actions/cross-comment-now') {
+        workflows.runCrossComment({ manual: true }).catch(() => {});
+        return sendJson(res, 202, { ok: true });
+      }
 
       // Static files
       if (method === 'GET' && !pathname.startsWith('/api/')) {

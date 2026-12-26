@@ -30,7 +30,7 @@ test('Store tracks daily stats, slot completions, replied keys, and caps logs at
 
   store.incrementDailyStat('a1', 'post', '2026-12-16');
   store.incrementDailyStat('a1', 'reply', '2026-12-16');
-  assert.deepEqual(store.getDailyStats('a1', '2026-12-16'), { posts: 1, replies: 1, bumps: 0 });
+  assert.deepEqual(store.getDailyStats('a1', '2026-12-16'), { posts: 1, replies: 1, bumps: 0, crossComments: 0 });
 
   store.markSlotDone('g1', '2026-12-16', '08:30');
   assert.equal(store.getCompletedSlotKeys().has('g1:2026-12-16:08:30'), true);

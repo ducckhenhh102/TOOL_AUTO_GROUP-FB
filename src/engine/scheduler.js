@@ -20,8 +20,10 @@ export class Scheduler {
     this._notifScanInFlight = false;
     this._lastNotifScanAt = 0;
     this._lastBumpAt = 0;
+    this._lastCrossCommentAt = 0;
     this._triggeredSlots = new Set();
     this._triggeredBumpSlots = new Set();
+    this._triggeredCrossSlots = new Set();
     this._slotJitters = new Map();
   }
 
@@ -106,11 +108,28 @@ export class Scheduler {
           if (nowMinutes >= targetMinutes) {
             this._triggeredBumpSlots.add(triggerKey);
             this.workflows.runAutoBump({ slot }).catch(() => {});
+            if (settings.crossCommentEnabled && typeof this.workflows.runCrossComment === 'function') {
+              const crossKey = `${dateKey}:cross:${slot}`;
+              if (!this._triggeredCrossSlots.has(crossKey)) {
+                this._triggeredCrossSlots.add(crossKey);
+                this.workflows.runCrossComment({ slot }).catch(() => {});
+              }
+            }
           }
         }
-      } else if (nowMs - this._lastBumpAt >= 60 * 60_000) {
-        this._lastBumpAt = nowMs;
-        this.workflows.runAutoBump().catch(() => {});
+      } else {
+        if (nowMs - this._lastBumpAt >= 60 * 60_000) {
+          this._lastBumpAt = nowMs;
+          this.workflows.runAutoBump().catch(() => {});
+        }
+        if (
+          settings.crossCommentEnabled &&
+          typeof this.workflows.runCrossComment === 'function' &&
+          nowMs - this._lastCrossCommentAt >= 60 * 60_000
+        ) {
+          this._lastCrossCommentAt = nowMs;
+          this.workflows.runCrossComment().catch(() => {});
+        }
       }
     } finally {
       this._ticking = false;

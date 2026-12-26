@@ -6,6 +6,7 @@ import {
   hasQuota,
   isOwnPostCommentNotification,
   selectBumpCandidateForGroup,
+  selectCrossCommentCandidatesForAccount,
   selectDueGroupsForSlot,
   selectFallbackSweepPosts,
   shouldReplyToComment,
@@ -36,6 +37,7 @@ export class WorkflowRunner {
     this.rng = rng;
     this.now = now;
     this._inFlightPostKeys = new Set();
+    this._inFlightCrossPostIds = new Set();
   }
 
   _resolveEffectiveSlot(slot, manual, nowMs, dailyPostSlots = []) {
@@ -908,6 +910,185 @@ export class WorkflowRunner {
                     flow: 'bump',
                     message: `Không tìm thấy ô bình luận trên bài của nhóm "${grp.name}".`,
                   });
+                }
+              }
+            });
+          },
+        })
+      )
+    );
+
+    return summary;
+  }
+
+  async runCrossComment({ manual = false, slot = null } = {}) {
+    const settings = this.store.getSettings();
+    if (!manual && !settings.crossCommentEnabled) {
+      return { commented: 0 };
+    }
+    const nowMs = this.now();
+    const dateKey = getLocalDateKey(new Date(nowMs));
+    const activeAccounts = this._activeAccounts();
+    const summary = { commented: 0 };
+
+    if (activeAccounts.length < 2) {
+      this.store.addLog({
+        level: 'info',
+        flow: 'cross',
+        message: 'Cần ít nhất 2 tài khoản đang bật & đã đăng nhập để chạy bình luận chéo.',
+      });
+      return summary;
+    }
+
+    const crossTemplates = this.store.listTemplates('cross').filter((t) => t.enabled !== false);
+    const bumpTemplates = this.store.listTemplates('bump').filter((t) => t.enabled !== false);
+    const tplType = crossTemplates.length > 0 ? 'cross' : bumpTemplates.length > 0 ? 'bump' : '';
+    if (!tplType) {
+      this.store.addLog({
+        level: 'warn',
+        flow: 'cross',
+        message: 'Chưa có mẫu bình luận chéo (hoặc mẫu bình luận lại bài viết) nào được bật.',
+      });
+      return summary;
+    }
+
+    const staggeredAccounts = this._orderAndStaggerAccounts(activeAccounts, settings, manual);
+    const crossRules = manual ? { ...settings, crossCommentDelayMinutes: 0 } : settings;
+
+    await Promise.all(
+      staggeredAccounts.map(({ acc: commenter, staggerMs }) =>
+        this.queue.enqueue(commenter.id, {
+          kind: 'crossComment',
+          priority: PRIORITY.BUMP,
+          label: 'Bình luận chéo bài nick khác',
+          run: async () => {
+            const commenterGroupUrls = new Set(
+              this.store
+                .listGroups()
+                .filter((g) => g.accountId === commenter.id)
+                .map((g) => normalizeGroupUrl(g.url))
+                .filter(Boolean)
+            );
+            const candidates = selectCrossCommentCandidatesForAccount(
+              this.store.listPosts(),
+              commenter.id,
+              commenterGroupUrls,
+              dateKey,
+              this.store.getCrossCommentKeys(),
+              nowMs,
+              crossRules
+            );
+            if (candidates.length === 0) {
+              this.store.addLog({
+                level: 'info',
+                accountId: commenter.id,
+                flow: 'cross',
+                message: `Không có bài viết nào của nick khác đủ điều kiện để "${commenter.name}" bình luận chéo.`,
+              });
+              return;
+            }
+
+            if (staggerMs > 0 && !(await this._waitAccountStagger(commenter.id, 'cross', staggerMs))) return;
+
+            await this.browserManager.withAccountPage(commenter.id, { headless: settings.headless }, async (page) => {
+              for (let i = 0; i < candidates.length; i++) {
+                if (this._isInterrupted(commenter.id)) break;
+                const post = candidates[i];
+                if (!post || !post.postUrl || post.accountId === commenter.id) continue;
+                if (!hasQuota(this.store.getDailyStats(commenter.id, dateKey), 'crossComment', settings)) {
+                  this.store.addLog({
+                    level: 'warn',
+                    accountId: commenter.id,
+                    flow: 'cross',
+                    message: `Nick "${commenter.name}" đã đạt giới hạn ${settings.crossCommentMaxPerDay ?? 25} lượt bình luận chéo/ngày.`,
+                  });
+                  break;
+                }
+
+                const freshKeys = this.store.getCrossCommentKeys();
+                if (
+                  this._inFlightCrossPostIds.has(post.id) ||
+                  freshKeys.has(`post:${post.id}:${dateKey}`) ||
+                  freshKeys.has(`${post.id}:${commenter.id}:${dateKey}`)
+                ) {
+                  continue;
+                }
+
+                const postOwner = this.store.getAccount(post.accountId);
+                if (!postOwner) continue;
+
+                this._inFlightCrossPostIds.add(post.id);
+                let ok = false;
+                try {
+                  const ownership = await this._verifyOwnPostOnPage(page, postOwner, post.postUrl);
+                  if (!ownership.allowed) {
+                    if (ownership.status === 'mismatch') {
+                      this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
+                      const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
+                      this.store.addLog({
+                        level: 'warn',
+                        accountId: commenter.id,
+                        flow: 'cross',
+                        message: `Chặn bình luận chéo: bài tại "${post.groupName}" là của "${otherAuthor}", không phải của "${postOwner.name}".`,
+                      });
+                    } else {
+                      this.store.addLog({
+                        level: 'info',
+                        accountId: commenter.id,
+                        flow: 'cross',
+                        message: `Bỏ qua bình luận chéo bài tại "${post.groupName}" vì "${commenter.name}" chưa xem được bài (có thể chưa tham gia nhóm kín này).`,
+                      });
+                    }
+                    continue;
+                  }
+
+                  const activePool = this.store.listTemplates('cross').filter((t) => t.enabled !== false).length > 0 ? 'cross' : 'bump';
+                  const picked = pickTemplate(
+                    this.store.listTemplates(activePool),
+                    this.store.getLastUsedTemplateId(activePool),
+                    this.rng
+                  );
+                  if (!picked) break;
+                  this.store.markTemplateUsed(activePool, picked.id);
+                  const imagePaths = await this._resolveTemplateImages(picked.images, { single: true });
+
+                  ok = await this.adapter.bumpPost(page, post.postUrl, picked.renderedText, {
+                    imagePaths,
+                    alreadyOnPage: ownership.navigated,
+                    ownerAccount: postOwner,
+                  });
+                  if (ok) {
+                    this.store.markCrossCommented(post.id, commenter.id, dateKey);
+                    this.store.incrementDailyStat(commenter.id, 'crossComment', dateKey);
+                    this.store.updatePost(post.id, {
+                      crossCommentCount: (post.crossCommentCount || 0) + 1,
+                      lastCrossCommentedAt: this.now(),
+                    });
+                    summary.commented += 1;
+                    this.store.addLog({
+                      level: 'info',
+                      accountId: commenter.id,
+                      flow: 'cross',
+                      message: `🤝 "${commenter.name}" đã bình luận chéo bài của "${postOwner.name}" tại "${post.groupName || post.postUrl}"${slot ? ` (khung ${slot})` : ''}.`,
+                    });
+                  } else {
+                    this.store.addLog({
+                      level: 'warn',
+                      accountId: commenter.id,
+                      flow: 'cross',
+                      message: `Nick "${commenter.name}" không thấy ô bình luận trên bài tại "${post.groupName || post.postUrl}" (có thể chưa vào nhóm hoặc bài đã khóa bình luận).`,
+                    });
+                  }
+                } finally {
+                  this._inFlightCrossPostIds.delete(post.id);
+                }
+
+                if (ok && i < candidates.length - 1) {
+                  const keepGoing = await this._interruptibleSleep(
+                    commenter.id,
+                    randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng)
+                  );
+                  if (!keepGoing) break;
                 }
               }
             });

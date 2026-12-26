@@ -114,15 +114,15 @@
 
             <div id="onboarding-banner" class="onboarding-card hidden"></div>
 
-            <!-- 3 Big Clear One-Click Action Cards -->
-            <div class="quick-actions-grid">
+            <!-- 4 Clear One-Click Action Cards -->
+            <div class="quick-actions-grid quick-actions-4">
               <button type="button" class="quick-action-card is-primary" id="btn-post-now">
                 <span class="qa-icon icon-blue">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
                 </span>
                 <div class="qa-text">
                   <strong>Đăng bài ngay</strong>
-                  <span>Đăng đồng loạt lên các nhóm đang bật của tất cả nick</span>
+                  <span>Đăng lên các nhóm chưa đăng hôm nay</span>
                 </div>
               </button>
               <button type="button" class="quick-action-card" id="btn-scan-now">
@@ -131,7 +131,7 @@
                 </span>
                 <div class="qa-text">
                   <strong>Trả lời khách ngay</strong>
-                  <span>Kiểm tra thông báo và trả lời bình luận khách mới</span>
+                  <span>Kiểm tra thông báo và trả lời khách mới</span>
                 </div>
               </button>
               <button type="button" class="quick-action-card" id="btn-bump-now">
@@ -140,7 +140,16 @@
                 </span>
                 <div class="qa-text">
                   <strong>Bình luận lại bài cũ</strong>
-                  <span>Kéo các bài viết cũ của bạn nổi lên lại đầu nhóm</span>
+                  <span>Tự kéo bài cũ của mình nổi lên đầu nhóm</span>
+                </div>
+              </button>
+              <button type="button" class="quick-action-card" id="btn-cross-comment-now">
+                <span class="qa-icon icon-violet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                </span>
+                <div class="qa-text">
+                  <strong>Bình luận chéo ngay</strong>
+                  <span>Các nick tự bình luận chéo bài của nhau</span>
                 </div>
               </button>
             </div>
@@ -310,6 +319,7 @@
                 <button type="button" class="pill-tab" data-type="post">📝 Bài đăng <span class="tab-badge" id="tpl-badge-post">0</span></button>
                 <button type="button" class="pill-tab" data-type="reply">💬 Trả lời khách <span class="tab-badge" id="tpl-badge-reply">0</span></button>
                 <button type="button" class="pill-tab" data-type="bump">🔼 Bình luận lại <span class="tab-badge" id="tpl-badge-bump">0</span></button>
+                <button type="button" class="pill-tab" data-type="cross">🤝 Bình luận chéo <span class="tab-badge" id="tpl-badge-cross">0</span></button>
               </div>
             </div>
 
@@ -603,6 +613,55 @@
                   <span class="help-text">Đặt giờ cố định mỗi ngày (24h). Nếu để trống, tool tự kiểm tra mỗi 60 phút.</span>
                 </div>
 
+                <div class="toggle-card">
+                  <div class="toggle-row">
+                    <div>
+                      <strong>Bật tự động bình luận chéo giữa các nick (≥ 2 nick)</strong>
+                      <p class="muted">Nick này tự đi bình luận vào bài viết của nick khác (ưu tiên nhóm cùng tham gia, tự bỏ qua nhóm kín chưa vào).</p>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="set-cross-enabled" />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="grid-3 settings-advanced-only hidden">
+                  <div class="field">
+                    <label for="set-cross-window">Phạm vi bài được bình luận chéo</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-cross-window" min="1" max="168" />
+                      <span>giờ gần nhất</span>
+                    </div>
+                    <span class="help-text">120 giờ = kéo chéo các bài đăng trong 5 ngày gần nhất</span>
+                  </div>
+                  <div class="field">
+                    <label for="set-cross-delay">Chờ tối thiểu sau khi đăng</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-cross-delay" min="0" max="1440" />
+                      <span>phút</span>
+                    </div>
+                    <span class="help-text">Mặc định chờ 10 phút sau khi đăng mới bình luận chéo</span>
+                  </div>
+                  <div class="field">
+                    <label for="set-cross-max-post">Số lượt bình luận chéo tối đa mỗi bài</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-cross-max-post" min="1" max="10" />
+                      <span>lần / bài</span>
+                    </div>
+                    <span class="help-text">Mỗi bài tối đa 1 lượt chéo/ngày, tổng tối đa 2 lần</span>
+                  </div>
+                </div>
+
+                <div class="field settings-advanced-only hidden" style="max-width:360px;">
+                  <label for="set-cross-max-day">Hạn mức bình luận chéo / ngày / nick</label>
+                  <div class="input-unit">
+                    <input type="number" id="set-cross-max-day" min="1" max="500" />
+                    <span>lượt / ngày</span>
+                  </div>
+                  <span class="help-text">Khuyên để 20–40 lượt/ngày/nick để tránh bị Facebook quét spam</span>
+                </div>
+
                 <div class="grid-3 settings-advanced-only hidden">
                   <div class="field">
                     <label for="set-bump-window">Phạm vi bài cũ được bình luận lại</label>
@@ -841,7 +900,7 @@
         <form id="form-add-template" class="stack-form">
           <div class="field">
             <label>Bạn đang tạo mẫu cho việc gì?</label>
-            <div class="type-cards" id="tpl-type-cards" role="radiogroup" aria-label="Chọn loại mẫu nội dung">
+            <div class="type-cards type-cards-4" id="tpl-type-cards" role="radiogroup" aria-label="Chọn loại mẫu nội dung">
               <button type="button" class="type-card active" data-value="post">
                 <span class="type-card-icon">📝</span>
                 <div>
@@ -860,7 +919,14 @@
                 <span class="type-card-icon">🔼</span>
                 <div>
                   <strong>Bình luận lại</strong>
-                  <span>Kéo bài cũ lên đầu nhóm</span>
+                  <span>Tự kéo bài cũ lên đầu</span>
+                </div>
+              </button>
+              <button type="button" class="type-card" data-value="cross">
+                <span class="type-card-icon">🤝</span>
+                <div>
+                  <strong>Bình luận chéo</strong>
+                  <span>Nick khác vào cmt hộ</span>
                 </div>
               </button>
             </div>
@@ -868,6 +934,7 @@
               <option value="post">Mẫu bài đăng (chữ / ảnh)</option>
               <option value="reply">Mẫu trả lời khách (SĐT / ảnh)</option>
               <option value="bump">Mẫu bình luận lại bài viết (chữ / ảnh)</option>
+              <option value="cross">Mẫu bình luận chéo giữa các nick (chữ / ảnh)</option>
             </select>
           </div>
 

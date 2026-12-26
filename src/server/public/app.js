@@ -531,6 +531,7 @@ function renderOverview() {
             const pPct = Math.min(100, Math.round(((a.todayStats?.posts || 0) / (s.maxPostsPerDay || 45)) * 100));
             const rPct = Math.min(100, Math.round(((a.todayStats?.replies || 0) / (s.maxRepliesPerDay || 50)) * 100));
             const bPct = Math.min(100, Math.round(((a.todayStats?.bumps || 0) / (s.maxBumpsPerDay || 15)) * 100));
+            const cPct = Math.min(100, Math.round(((a.todayStats?.crossComments || 0) / (s.crossCommentMaxPerDay || 25)) * 100));
             return `
             <div class="card account-card ${a.enabled === false ? 'card-disabled' : ''}">
               <div class="card-head" style="margin-bottom:0;">
@@ -560,6 +561,7 @@ function renderOverview() {
                 <div class="quota-item"><span class="quota-label">Đăng bài</span><div class="quota-bar"><div class="quota-fill" style="width:${pPct}%"></div></div><span class="quota-num">${a.todayStats?.posts || 0}/${s.maxPostsPerDay || 45}</span></div>
                 <div class="quota-item"><span class="quota-label">Trả lời</span><div class="quota-bar"><div class="quota-fill ok" style="width:${rPct}%"></div></div><span class="quota-num">${a.todayStats?.replies || 0}/${s.maxRepliesPerDay || 50}</span></div>
                 <div class="quota-item"><span class="quota-label">Bình luận lại</span><div class="quota-bar"><div class="quota-fill warn" style="width:${bPct}%"></div></div><span class="quota-num">${a.todayStats?.bumps || 0}/${s.maxBumpsPerDay || 15}</span></div>
+                ${s.crossCommentEnabled !== false ? `<div class="quota-item"><span class="quota-label">Cmt chéo</span><div class="quota-bar"><div class="quota-fill violet" style="width:${cPct}%"></div></div><span class="quota-num">${a.todayStats?.crossComments || 0}/${s.crossCommentMaxPerDay || 25}</span></div>` : ''}
               </div>
             </div>`;
           })
@@ -1079,7 +1081,7 @@ function renderGroups() {
 }
 
 function renderTemplates() {
-  const counts = { all: state.templates.length, post: 0, reply: 0, bump: 0 };
+  const counts = { all: state.templates.length, post: 0, reply: 0, bump: 0, cross: 0 };
   for (const t of state.templates) {
     if (counts[t.type] !== undefined) counts[t.type] += 1;
   }
@@ -1088,6 +1090,7 @@ function renderTemplates() {
     ['tpl-badge-post', counts.post],
     ['tpl-badge-reply', counts.reply],
     ['tpl-badge-bump', counts.bump],
+    ['tpl-badge-cross', counts.cross],
   ];
   for (const [id, count] of badgeIds) {
     const el = document.getElementById(id);
@@ -1098,6 +1101,7 @@ function renderTemplates() {
     ['post', '📝 Mẫu bài đăng (chữ / ảnh)', 'badge-running'],
     ['reply', '💬 Mẫu trả lời khách (SĐT / ảnh)', 'badge-ready'],
     ['bump', '🔼 Mẫu bình luận lại bài viết (chữ / ảnh)', 'badge-muted'],
+    ['cross', '🤝 Mẫu bình luận chéo giữa các nick (để trống sẽ dùng chung mẫu Bình luận lại)', 'badge-muted'],
   ];
   const visibleSections =
     filterState.templateType === 'all'
@@ -1269,7 +1273,10 @@ function renderPosts() {
         <td class="post-time-cell" title="${esc(fmtTime(p.createdAt))}">${formatPostDateTimeHtml(p.createdAt)}</td>
         <td><span class="badge ${cls}">${label}</span></td>
         <td><span class="metric-pill">${p.replyCount || 0}</span></td>
-        <td><span class="metric-pill">${p.bumpCount || 0} / ${state.settings.maxBumpsPerPost || 1}</span></td>
+        <td>
+          <span class="metric-pill">${p.bumpCount || 0} / ${state.settings.maxBumpsPerPost || 1}</span>
+          ${(p.crossCommentCount || 0) > 0 ? `<div style="margin-top:4px;"><span class="approved-tag" title="Số lượt nick khác bình luận chéo">🤝 Chéo: ${p.crossCommentCount}</span></div>` : ''}
+        </td>
         <td>
           <button class="btn btn-outline btn-sm" data-id="${esc(p.id)}" data-next="${!p.bumpEnabled ? '1' : '0'}" onclick="togglePostBump(this.dataset.id, this.dataset.next === '1')">${p.bumpEnabled ? 'Đang bật' : 'Đã tắt'}</button>
         </td>
@@ -1416,6 +1423,16 @@ function renderSettings() {
   document.getElementById('set-bump-window').value = s.bumpWindowHours ?? 24;
   document.getElementById('set-bump-idle').value = s.bumpIdleHours ?? 6;
   document.getElementById('set-max-bumps-post').value = s.maxBumpsPerPost ?? 1;
+  const crossEnabledEl = document.getElementById('set-cross-enabled');
+  if (crossEnabledEl) crossEnabledEl.checked = s.crossCommentEnabled !== false;
+  const crossWindowEl = document.getElementById('set-cross-window');
+  if (crossWindowEl) crossWindowEl.value = s.crossCommentWindowHours ?? 120;
+  const crossDelayEl = document.getElementById('set-cross-delay');
+  if (crossDelayEl) crossDelayEl.value = s.crossCommentDelayMinutes ?? 10;
+  const crossMaxPostEl = document.getElementById('set-cross-max-post');
+  if (crossMaxPostEl) crossMaxPostEl.value = s.crossCommentMaxPerPost ?? 2;
+  const crossMaxDayEl = document.getElementById('set-cross-max-day');
+  if (crossMaxDayEl) crossMaxDayEl.value = s.crossCommentMaxPerDay ?? 25;
   document.getElementById('set-post-min').value = s.postDelayMinSec ?? 90;
   document.getElementById('set-post-max').value = s.postDelayMaxSec ?? 240;
   document.getElementById('set-cmt-min').value = s.commentDelayMinSec ?? 15;
@@ -1551,6 +1568,10 @@ const TPL_HINTS = {
   bump: {
     placeholder: 'Ví dụ: {Up bài|Chấm nhẹ|Đẩy tương tác} cho bài đỡ trôi {ạ|nhé}!',
     hint: 'Mẫu này dùng để tự bình luận lại vào bài viết cũ của chính bạn cho bài nổi lên đầu nhóm.',
+  },
+  cross: {
+    placeholder: 'Ví dụ: {Cho mình hỏi giá|Còn chỗ không bạn|Ib mình nhé|Up phụ bạn} {ạ|nhé}!',
+    hint: 'Mẫu dùng khi nick khác tự động vào bình luận chéo bài của nick này. Nếu chưa tạo mẫu riêng, tool tự dùng mẫu Bình luận lại.',
   },
 };
 
@@ -1982,6 +2003,10 @@ document.getElementById('btn-bump-now').onclick = async () => {
   await api('/api/actions/bump-now', 'POST');
   showToast('Đã đưa lệnh bình luận lại bài viết vào hàng đợi');
 };
+document.getElementById('btn-cross-comment-now')?.addEventListener('click', async () => {
+  await api('/api/actions/cross-comment-now', 'POST');
+  showToast('Đã đưa lệnh bình luận chéo giữa các nick vào hàng đợi');
+});
 
 document.getElementById('form-add-account').onsubmit = async (e) => {
   e.preventDefault();
@@ -2070,7 +2095,7 @@ function closeScanModal() {
 function openTemplateModal() {
   const modal = document.getElementById('tpl-modal');
   if (!modal) return;
-  if (['post', 'reply', 'bump'].includes(filterState.templateType)) {
+  if (['post', 'reply', 'bump', 'cross'].includes(filterState.templateType)) {
     syncTemplateTypeUi(filterState.templateType);
   }
   modal.classList.remove('hidden');
@@ -2495,6 +2520,11 @@ document.getElementById('form-settings').onsubmit = async (e) => {
       bumpWindowHours: Number(document.getElementById('set-bump-window').value),
       bumpIdleHours: Number(document.getElementById('set-bump-idle').value),
       maxBumpsPerPost: Number(document.getElementById('set-max-bumps-post').value),
+      crossCommentEnabled: document.getElementById('set-cross-enabled')?.checked !== false,
+      crossCommentWindowHours: Number(document.getElementById('set-cross-window')?.value || 120),
+      crossCommentDelayMinutes: Number(document.getElementById('set-cross-delay')?.value ?? 10),
+      crossCommentMaxPerPost: Number(document.getElementById('set-cross-max-post')?.value || 2),
+      crossCommentMaxPerDay: Number(document.getElementById('set-cross-max-day')?.value || 25),
       postDelayMinSec: Number(document.getElementById('set-post-min').value),
       postDelayMaxSec: Number(document.getElementById('set-post-max').value),
       commentDelayMinSec: Number(document.getElementById('set-cmt-min').value),
