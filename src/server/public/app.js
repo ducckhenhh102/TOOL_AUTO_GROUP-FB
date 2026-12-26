@@ -1024,13 +1024,8 @@ function renderGroups() {
   }
   const dupHint = document.getElementById('groups-dup-hint');
   if (dupHint) {
-    if (dupSet.size > 0) {
-      dupHint.textContent = `⚠ Có ${dupSet.size} nhóm đang bật bị trùng ở nhiều tài khoản`;
-      dupHint.classList.remove('hidden');
-    } else {
-      dupHint.textContent = '';
-      dupHint.classList.add('hidden');
-    }
+    dupHint.textContent = '';
+    dupHint.classList.add('hidden');
   }
 
   const tbody = document.getElementById('groups-tbody');
@@ -1056,7 +1051,7 @@ function renderGroups() {
       </td>
       <td>
         <a class="group-name-link" href="${safeHref(g.url)}" target="_blank" rel="noopener noreferrer" title="${esc(g.url)}">${esc(g.name || g.url)}</a>
-        ${isDup ? '<div><span class="badge-dup">⚠ Trùng nhóm với nick khác</span></div>' : ''}
+        ${isDup ? '<div><span class="badge-shared">🤝 Nhóm chung (hỗ trợ cmt chéo)</span></div>' : ''}
         ${!g.enabled && g.disabledReason ? `<div><span class="badge-dup">🔒 Tự tắt: ${esc(g.disabledReason)}</span></div>` : ''}
       </td>
       <td><span class="acc-pill">${esc(accMap.get(g.accountId) || 'Chưa gán')}</span></td>
@@ -2253,7 +2248,7 @@ function renderScannedGroups() {
           <div class="scanned-name">
             <span>${esc(g.name)}</span>
             ${g.alreadyAdded ? '<span class="badge badge-muted">Đã có</span>' : ''}
-            ${others.length > 0 ? `<span class="badge-dup">⚠ Đang bật ở: ${esc(others.join(', '))}</span>` : ''}
+            ${others.length > 0 ? `<span class="badge-shared">🤝 Nhóm chung: ${esc(others.join(', '))}</span>` : ''}
           </div>
         </div>
       </label>`;

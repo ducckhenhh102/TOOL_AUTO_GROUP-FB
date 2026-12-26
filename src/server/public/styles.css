@@ -2330,6 +2330,20 @@ details[open] .details-chevron {
   color: #92400e;
 }
 
+.badge-shared {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  color: #1d4ed8;
+}
+
 .acc-pill {
   display: inline-flex;
   align-items: center;
