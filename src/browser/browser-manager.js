@@ -306,8 +306,8 @@ export class BrowserManager {
       }
     }
 
-    // Gate 2 (ONLY when strictIpIsolation !== false)
-    if (settings.strictIpIsolation !== false) {
+    // Gate 2 (OPTIONAL — ONLY when user explicitly enables strictIpIsolation === true)
+    if (settings.strictIpIsolation === true) {
       const configConflicts = findNetworkConflicts(this.store.listAccounts(), accountId, {
         includeTargetIfDisabled: true,
       });

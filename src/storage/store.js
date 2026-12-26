@@ -44,7 +44,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   accountStaggerMinSec: 30,
   accountStaggerMaxSec: 90,
   ipCheckTtlMinutes: 15,
-  strictIpIsolation: true,
+  strictIpIsolation: false,
 });
 
 function isValidViewport(vp) {

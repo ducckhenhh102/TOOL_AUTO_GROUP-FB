@@ -316,6 +316,7 @@ test('Gate 2 enforces DUPLICATE_DIRECT (including legacy db.json), DUPLICATE_PRO
 
   const store = new Store(dir);
   await store.init();
+  store.updateSettings({ strictIpIsolation: true });
 
   let launchCount = 0;
   let directIpMode = 'ok';
@@ -401,6 +402,7 @@ test('Mid-day TTL expiry during persistent context reuse tears down persistent c
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-bm-ttl-'));
   const store = new Store(dir);
   await store.init();
+  store.updateSettings({ strictIpIsolation: true });
 
   let nowMs = 1_000_000;
   let proxyHealth = 'ok';
@@ -1114,6 +1116,7 @@ test('RealtimeWatcher staggers multi-account startup, isolates ProxyError in _wa
     activeHoursStart: '00:00',
     activeHoursEnd: '23:59',
     ipCheckTtlMinutes: 15,
+    strictIpIsolation: true,
   });
   store.addTemplate({ type: 'reply', text: 'Liên hệ ngay ạ' });
 

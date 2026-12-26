@@ -1352,7 +1352,7 @@ function renderSettings() {
   document.getElementById('set-cmt-max').value = s.commentDelayMaxSec ?? 45;
   document.getElementById('set-stagger-min').value = s.accountStaggerMinSec ?? 30;
   document.getElementById('set-stagger-max').value = s.accountStaggerMaxSec ?? 90;
-  document.getElementById('set-strict-ip').checked = s.strictIpIsolation !== false;
+  document.getElementById('set-strict-ip').checked = Boolean(s.strictIpIsolation);
   const autoDisableEl = document.getElementById('set-auto-disable-moderated');
   if (autoDisableEl) autoDisableEl.checked = s.autoDisableModeratedGroups !== false;
   document.getElementById('set-limit-posts').value = s.maxPostsPerDay ?? 45;
@@ -1386,7 +1386,6 @@ document.getElementById('preset-safe').onclick = () => {
   document.getElementById('set-cmt-max').value = 50;
   document.getElementById('set-stagger-min').value = 45;
   document.getElementById('set-stagger-max').value = 120;
-  document.getElementById('set-strict-ip').checked = true;
   document.getElementById('set-limit-posts').value = 30;
   document.getElementById('set-headless').checked = false;
   setSettingsDirty(true);
@@ -1405,7 +1404,6 @@ document.getElementById('preset-balanced').onclick = () => {
   document.getElementById('set-cmt-max').value = 45;
   document.getElementById('set-stagger-min').value = 30;
   document.getElementById('set-stagger-max').value = 90;
-  document.getElementById('set-strict-ip').checked = true;
   document.getElementById('set-limit-posts').value = 45;
   document.getElementById('set-headless').checked = false;
   setSettingsDirty(true);

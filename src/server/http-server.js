@@ -152,6 +152,12 @@ export function createHttpServer({
   store.on('log', (entry) => broadcast('log', entry));
   store.on('state', () => broadcast('state', buildStatePayload()));
 
+  function getVisibleNetworkConflicts(accounts, accountId) {
+    const all = findNetworkConflicts(accounts, accountId, { includeTargetIfDisabled: true });
+    if (store.getSettings()?.strictIpIsolation === true) return all;
+    return all.filter((c) => c.code === 'INVALID_PROXY');
+  }
+
   function buildStatePayload() {
     const snap = store.getSnapshot();
     const rawAccounts = store.listAccounts();
@@ -167,7 +173,7 @@ export function createHttpServer({
         manualLogin: browserManager.isManualLoginActive(a.id),
         realtimeListening: realtimeWatcher ? realtimeWatcher.isListening(a.id) : false,
         todayStats: store.getDailyStats(a.id, today),
-        networkConflicts: findNetworkConflicts(rawAccounts, a.id, { includeTargetIfDisabled: true }),
+        networkConflicts: getVisibleNetworkConflicts(rawAccounts, a.id),
       })),
     };
   }
@@ -213,10 +219,7 @@ export function createHttpServer({
           }
           network = body.network;
         } else {
-          const hasDirect = store.listAccounts().some((a) => (a.network?.mode || 'direct') === 'direct');
-          network = hasDirect
-            ? { mode: 'proxy', protocol: 'http', host: '', port: 0, username: '', password: '' }
-            : { mode: 'direct' };
+          network = { mode: 'direct' };
         }
 
         const acc = store.upsertAccount({
@@ -224,7 +227,7 @@ export function createHttpServer({
           ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
           network,
         });
-        const conflicts = findNetworkConflicts(store.listAccounts(), acc.id, { includeTargetIfDisabled: true });
+        const conflicts = getVisibleNetworkConflicts(store.listAccounts(), acc.id);
         return sendJson(res, 201, { ...sanitizeAccountForClient(acc), conflicts });
       }
 
@@ -294,7 +297,7 @@ export function createHttpServer({
           }
 
           const updatedAccount = store.getAccount(id);
-          const conflicts = findNetworkConflicts(store.listAccounts(), id, { includeTargetIfDisabled: true });
+          const conflicts = getVisibleNetworkConflicts(store.listAccounts(), id);
           return sendJson(res, 200, { ...sanitizeAccountForClient(updatedAccount), conflicts });
         }
         if (!sub && method === 'DELETE') {
@@ -314,7 +317,7 @@ export function createHttpServer({
             ip: ipResult.ip || '',
             error: safeError,
           });
-          const conflicts = findNetworkConflicts(store.listAccounts(), id, { includeTargetIfDisabled: true });
+          const conflicts = getVisibleNetworkConflicts(store.listAccounts(), id);
           if (ipResult.ok) {
             store.addLog({
               level: 'info',

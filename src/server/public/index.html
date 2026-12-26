@@ -169,7 +169,7 @@
             <header class="page-head">
               <div>
                 <h1>Bước 1: Tài khoản Facebook</h1>
-                <p class="page-sub">Thêm nick và đăng nhập 1 lần. Chạy nhiều nick: Nick 1 dùng mạng nhà, từ Nick 2 gắn Proxy tĩnh VN.</p>
+                <p class="page-sub">Thêm nick và đăng nhập 1 lần. Mặc định tất cả nick dùng IP mạng nhà; có thể gắn Proxy riêng từng nick nếu cần.</p>
               </div>
             </header>
 
@@ -179,7 +179,7 @@
                 <input type="text" id="acc-proxy-input" placeholder="Proxy (để trống nếu dùng IP mạng nhà)" autocomplete="off" />
                 <button type="submit" class="btn btn-primary">+ Thêm nick</button>
               </form>
-              <p class="help-text" style="margin-top:8px;">Mẹo: Nick đầu tiên cứ để trống ô Proxy. Nếu có Proxy riêng, dán dạng <code>ip:port:user:pass</code> hoặc <code>socks5://user:pass@ip:port</code>.</p>
+              <p class="help-text" style="margin-top:8px;">Mẹo: Cứ để trống ô Proxy để chạy thẳng bằng IP mạng nhà. Nếu muốn dùng Proxy riêng cho nick nào thì dán dạng <code>ip:port:user:pass</code> hoặc <code>socks5://user:pass@ip:port</code>.</p>
             </div>
 
             <div class="cards-grid accounts-grid" id="accounts-list"></div>
@@ -404,7 +404,7 @@
                     <li><span>Nghỉ giữa 2 nhóm</span><b>120 – 260 giây</b></li>
                     <li><span>Nghỉ giữa 2 bình luận</span><b>20 – 50 giây</b></li>
                     <li><span>Lệch pha giữa các nick</span><b>45 – 120 giây</b></li>
-                    <li><span>Giới hạn đăng/ngày</span><b>30 bài/nick • Khóa IP</b></li>
+                    <li><span>Giới hạn đăng/ngày</span><b>30 bài/nick</b></li>
                   </ul>
                 </div>
               </div>
@@ -429,7 +429,7 @@
                     <li><span>Nghỉ giữa 2 nhóm</span><b>90 – 240 giây</b></li>
                     <li><span>Nghỉ giữa 2 bình luận</span><b>15 – 45 giây</b></li>
                     <li><span>Lệch pha giữa các nick</span><b>30 – 90 giây</b></li>
-                    <li><span>Giới hạn đăng/ngày</span><b>45 bài/nick • Khóa IP</b></li>
+                    <li><span>Giới hạn đăng/ngày</span><b>45 bài/nick</b></li>
                   </ul>
                 </div>
               </div>
@@ -724,8 +724,8 @@
                   <div class="toggle-card">
                     <div class="toggle-row">
                       <div>
-                        <strong>Khóa nghiêm ngặt chống trùng IP (Khuyên bật)</strong>
-                        <p class="muted">Chặn tối đa 1 nick dùng IP mạng nhà và chặn trùng Proxy/IP đầu ra giữa các nick.</p>
+                        <strong>Khóa nghiêm ngặt chống trùng IP (Tùy chọn)</strong>
+                        <p class="muted">Mặc định tắt để nhiều nick chạy chung IP mạng nhà thoải mái. Chỉ bật nếu bạn muốn ép mỗi nick 1 IP/Proxy riêng.</p>
                       </div>
                       <label class="switch">
                         <input type="checkbox" id="set-strict-ip" />

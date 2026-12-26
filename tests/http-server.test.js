@@ -139,7 +139,7 @@ async function setupTestServer({ checkIpFn, openManualLogin } = {}) {
   return { server, base, store, calls };
 }
 
-test('POST /api/accounts uses smart default (1st direct, 2nd & 3rd proxy) and validates proxy inputs', async () => {
+test('POST /api/accounts defaults all accounts to direct home IP unless proxy provided, and validates proxy inputs', async () => {
   const { server, base } = await setupTestServer();
   try {
     const r1 = await fetch(`${base}/api/accounts`, {
@@ -158,18 +158,19 @@ test('POST /api/accounts uses smart default (1st direct, 2nd & 3rd proxy) and va
     });
     assert.equal(r2.status, 201);
     const a2 = await r2.json();
-    assert.equal(a2.network.mode, 'proxy');
-    assert.equal(a2.network.host, '');
-    assert.equal(a2.network.port, 0);
+    assert.equal(a2.network.mode, 'direct');
+    assert.deepEqual(a2.conflicts, []);
 
     const r3 = await fetch(`${base}/api/accounts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Nick 3' }),
+      body: JSON.stringify({ name: 'Nick 3', rawProxy: '103.10.10.10:8080:u:p' }),
     });
     assert.equal(r3.status, 201);
     const a3 = await r3.json();
     assert.equal(a3.network.mode, 'proxy');
+    assert.equal(a3.network.host, '103.10.10.10');
+    assert.equal(a3.network.port, 8080);
 
     // Partial proxy host without port -> 400
     const badPartial = await fetch(`${base}/api/accounts`, {
@@ -243,9 +244,10 @@ test('PUT /api/accounts/:id parses rawProxy with :/@ in password, resets network
   }
 });
 
-test('PUT /api/accounts/:id allows temporary DUPLICATE_DIRECT role swap and surfaces conflicts in /api/state; disabling closes context', async () => {
-  const { server, base, calls } = await setupTestServer();
+test('PUT /api/accounts/:id allows temporary DUPLICATE_DIRECT role swap and surfaces conflicts in /api/state when strictIpIsolation is enabled; disabling closes context', async () => {
+  const { server, base, store, calls } = await setupTestServer();
   try {
+    store.updateSettings({ strictIpIsolation: true });
     const a1 = await (
       await fetch(`${base}/api/accounts`, {
         method: 'POST',
@@ -257,7 +259,7 @@ test('PUT /api/accounts/:id allows temporary DUPLICATE_DIRECT role swap and surf
       await fetch(`${base}/api/accounts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'Nick 2' }),
+        body: JSON.stringify({ name: 'Nick 2', rawProxy: '103.1.2.3:8080' }),
       })
     ).json();
 
@@ -296,11 +298,12 @@ test('PUT /api/accounts/:id allows temporary DUPLICATE_DIRECT role swap and surf
   }
 });
 
-test('POST /api/accounts/:id/check-ip updates IP state and detects DUPLICATE_EXIT_IP', async () => {
-  const { server, base } = await setupTestServer({
+test('POST /api/accounts/:id/check-ip updates IP state and detects DUPLICATE_EXIT_IP when strictIpIsolation is enabled', async () => {
+  const { server, base, store } = await setupTestServer({
     checkIpFn: async () => ({ ok: true, ip: '203.0.113.55', latencyMs: 42 }),
   });
   try {
+    store.updateSettings({ strictIpIsolation: true });
     const a1 = await (
       await fetch(`${base}/api/accounts`, {
         method: 'POST',

@@ -46,7 +46,7 @@ test('DEFAULT_SETTINGS includes multi-account isolation and IP check defaults', 
   assert.equal(DEFAULT_SETTINGS.accountStaggerMinSec, 30);
   assert.equal(DEFAULT_SETTINGS.accountStaggerMaxSec, 90);
   assert.equal(DEFAULT_SETTINGS.ipCheckTtlMinutes, 15);
-  assert.equal(DEFAULT_SETTINGS.strictIpIsolation, true);
+  assert.equal(DEFAULT_SETTINGS.strictIpIsolation, false);
   assert.equal(Array.isArray(VIEWPORT_PRESETS), true);
   assert.equal(VIEWPORT_PRESETS.length, 5);
   assert.deepEqual(VIEWPORT_PRESETS[0], { width: 1366, height: 768 });
@@ -129,7 +129,7 @@ test('Store.init migrates legacy db.json accounts without network or viewport', 
     `${acc1.viewport.width}x${acc1.viewport.height}`,
     `${acc2.viewport.width}x${acc2.viewport.height}`
   );
-  assert.equal(store.getSettings().strictIpIsolation, true);
+  assert.equal(store.getSettings().strictIpIsolation, false);
 });
 
 test('Store.updateAccountNetwork and updateAccountIpCheck preserve passwords and reset check state on endpoint change', async () => {
