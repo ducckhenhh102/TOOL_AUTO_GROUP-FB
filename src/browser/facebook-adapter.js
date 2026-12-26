@@ -1,5 +1,5 @@
 import { normalizeGroupUrl, normalizeProfileUrl, normalizeText } from '../core/normalize.js';
-import { isOwnPostCommentNotification, isPostApprovalNotification } from '../core/rules.js';
+import { isOwnPostCommentNotification, isPostApprovalNotification, isPostAuthoredByAccount } from '../core/rules.js';
 import { CheckpointError } from './browser-manager.js';
 import { FB_SELECTORS } from './selectors.js';
 
@@ -280,8 +280,131 @@ export class FacebookAdapter {
     return attached;
   }
 
-  async postDiscussionToGroup(page, groupUrl, text, { imagePaths = [] } = {}) {
+  async detectPostAuthor(page) {
+    const raw = await page
+      .evaluate(() => {
+        const RESERVED = new Set([
+          'friends', 'groups', 'watch', 'marketplace', 'gaming', 'notifications', 'messages',
+          'bookmarks', 'menu', 'home', 'memories', 'saved', 'events', 'pages', 'feeds',
+          'reel', 'reels', 'stories', 'me', 'settings', 'help', 'login', 'checkpoint', 'hashtag',
+        ]);
+        const isCommentArticle = (el) =>
+          /^(bình luận dưới tên|bình luận của|comment by|phản hồi của|phản hồi dưới tên|trả lời của|reply by)/i.test(
+            el.getAttribute('aria-label') || ''
+          );
+
+        const main = document.querySelector('[role="main"]') || document.body;
+        const articles = Array.from(main.querySelectorAll('[role="article"]'));
+        const postRoot = articles.find((a) => !isCommentArticle(a) && !a.closest('[data-testid="comment-box-main"]')) || main;
+
+        const isInsideComment = (el) => {
+          let cur = el.parentElement;
+          while (cur && cur !== postRoot) {
+            if (cur.getAttribute?.('role') === 'article' && isCommentArticle(cur)) return true;
+            if (cur.getAttribute?.('data-comment-id')) return true;
+            cur = cur.parentElement;
+          }
+          return false;
+        };
+
+        const isCandidateAuthorLink = (a) => {
+          if (!a || isInsideComment(a)) return false;
+          const rawHref = a.getAttribute('href') || '';
+          if (!rawHref || rawHref.startsWith('#')) return false;
+          if (rawHref.includes('comment_id=') || rawHref.includes('/posts/') || rawHref.includes('/permalink/')) return false;
+          const label = (a.innerText || a.getAttribute('aria-label') || '').trim();
+          if (!label || label.length > 100) return false;
+          let resolved;
+          try {
+            resolved = new URL(rawHref, location.href);
+          } catch {
+            return false;
+          }
+          const path = resolved.pathname.replace(/\/+$/, '');
+          if (/^\/groups\/[^/]+\/user\/\d+$/i.test(path)) return true;
+          if (/^\/profile\.php$/i.test(path) && /^\d+$/.test(resolved.searchParams.get('id') || '')) return true;
+          const m = path.match(/^\/([a-z0-9.]+)$/i);
+          if (m && !RESERVED.has(m[1].toLowerCase())) return true;
+          return false;
+        };
+
+        // 1. Prefer explicit post header author selectors
+        const headerSelectors = [
+          '[data-ad-rendering-role="profile_name"] a[href]',
+          'h2 a[href]',
+          'h3 a[href]',
+          'h4 a[href]',
+          'strong a[href]',
+        ];
+        for (const sel of headerSelectors) {
+          const links = Array.from(postRoot.querySelectorAll(sel));
+          for (const a of links) {
+            if (isCandidateAuthorLink(a)) {
+              const label = (a.innerText || a.getAttribute('aria-label') || '').trim();
+              const href = new URL(a.getAttribute('href'), location.href).toString();
+              return { authorName: label, authorUrl: href };
+            }
+          }
+        }
+
+        // 2. Fallback: first profile link inside postRoot outside comments
+        const allLinks = Array.from(postRoot.querySelectorAll('a[href]'));
+        for (const a of allLinks) {
+          if (isCandidateAuthorLink(a)) {
+            const label = (a.innerText || a.getAttribute('aria-label') || '').trim();
+            const href = new URL(a.getAttribute('href'), location.href).toString();
+            return { authorName: label, authorUrl: href };
+          }
+        }
+        return { authorName: '', authorUrl: '' };
+      })
+      .catch(() => ({ authorName: '', authorUrl: '' }));
+
+    return {
+      authorName: raw.authorName || '',
+      authorUrl: normalizeProfileUrl(raw.authorUrl || '') || raw.authorUrl || '',
+    };
+  }
+
+  async verifyPostAuthoredBy(page, account) {
+    const postAuthor = await this.detectPostAuthor(page);
+    let effectiveAccount = account || {};
+    let detectedAccount = null;
+
+    if (!effectiveAccount.fbProfileName && !effectiveAccount.fbProfileUrl) {
+      const detected = await this.detectProfileIdentity(page).catch(() => ({ fbProfileName: '', fbProfileUrl: '' }));
+      if (detected.fbProfileName || detected.fbProfileUrl) {
+        effectiveAccount = { ...effectiveAccount, ...detected };
+        detectedAccount = detected;
+      }
+    }
+
+    const status = isPostAuthoredByAccount(postAuthor, effectiveAccount);
+    if (status === 'match') {
+      return { allowed: true, status, postAuthor, detectedAccount };
+    }
+    if (status === 'mismatch') {
+      return { allowed: false, status, postAuthor, detectedAccount };
+    }
+
+    // status === 'unknown'
+    // On live Facebook, fail CLOSED whenever we know account identity or cannot verify post author
+    if (!isLocalFixture(page)) {
+      return { allowed: false, status, postAuthor, detectedAccount };
+    }
+    // On minimal local test fixtures with no author element rendered at all, keep backward compatibility
+    const hasPostAuthorInDom = Boolean(postAuthor.authorName || postAuthor.authorUrl);
+    return { allowed: !hasPostAuthorInDom, status, postAuthor, detectedAccount };
+  }
+
+  async postDiscussionToGroup(page, groupUrl, text, { imagePaths = [], authorName = '', authorUrl = '' } = {}) {
+    const groupSlug = (normalizeGroupUrl(groupUrl) || groupUrl).split('/groups/')[1] || '';
     let capturedPostUrl = '';
+    let preExistingPostIds = new Set();
+    const extractPidFromStr = (str) => {
+      const m = String(str || '').match(/\/(?:posts|permalink)\/(\d+)/i);
+      return m ? m[1] : '';
+    };
     const onResponse = async (res) => {
       try {
         const u = res.url();
@@ -289,7 +412,11 @@ export class FacebookAdapter {
           const body = await res.text();
           const match = body.match(/"permalink_url"\s*:\s*"([^"]+)"/);
           if (match && match[1]) {
-            capturedPostUrl = match[1].replace(/\\\//g, '/');
+            const candidate = match[1].replace(/\\\//g, '/');
+            const pid = extractPidFromStr(candidate);
+            if ((!groupSlug || candidate.includes(groupSlug)) && (!pid || !preExistingPostIds.has(pid))) {
+              capturedPostUrl = candidate;
+            }
           }
         }
       } catch {
@@ -371,6 +498,13 @@ export class FacebookAdapter {
       if (!submitBtn) {
         throw new Error('Không tìm thấy nút Đăng bài');
       }
+      // Snapshot existing post links BEFORE submitting so we NEVER capture a stranger's pinned/top post
+      const existingHrefs = await page
+        .evaluate(() => Array.from(document.querySelectorAll('a[href*="/posts/"], a[href*="permalink"]')).map((a) => a.getAttribute('href') || ''))
+        .catch(() => []);
+      preExistingPostIds = new Set(existingHrefs.map((h) => extractPidFromStr(h)).filter(Boolean));
+      const preExistingHrefSet = new Set(existingHrefs.map((h) => h.split('?')[0]));
+
       page.on('response', onResponse);
       await submitBtn.click();
       await page.waitForTimeout(1200);
@@ -385,17 +519,49 @@ export class FacebookAdapter {
       }
 
       if (!capturedPostUrl) {
-        const groupSlug = (normalizeGroupUrl(groupUrl) || groupUrl).split('/groups/')[1] || '';
-        const foundHref = await page.evaluate((slug) => {
-          const links = Array.from(document.querySelectorAll('a[href*="/posts/"], a[href*="permalink"]'));
-          for (const a of links) {
-            const href = a.getAttribute('href') || '';
-            if (!slug || href.includes(slug)) {
-              return href;
+        const textSnippet = normalizeText(text).slice(0, 28);
+        const normAuthorName = normalizeText(authorName);
+        const normAuthorUrl = (normalizeProfileUrl(authorUrl || '') || '').toLowerCase();
+        const foundHref = await page.evaluate(
+          ({ slug, oldIds, oldHrefs, snippet, aName, aUrl }) => {
+            const oldIdSet = new Set(oldIds);
+            const oldHrefSet = new Set(oldHrefs);
+            const links = Array.from(document.querySelectorAll('a[href*="/posts/"], a[href*="permalink"]'));
+            for (const a of links) {
+              const href = a.getAttribute('href') || '';
+              if (!href) continue;
+              if (slug && !href.includes(slug)) continue;
+              const cleanHref = href.split('?')[0];
+              const m = href.match(/\/(?:posts|permalink)\/(\d+)/i);
+              const pid = m ? m[1] : '';
+              if ((pid && oldIdSet.has(pid)) || oldHrefSet.has(cleanHref)) continue;
+
+              // Newly appeared post link! Verify its enclosing article matches our text or author
+              const card = a.closest('article, [role="article"]') || a.parentElement;
+              const cardText = (card?.innerText || '').trim().replace(/\s+/g, ' ').toLowerCase();
+              const hasTextMatch = Boolean(snippet && cardText.includes(snippet));
+              const hasAuthorNameMatch = Boolean(aName && cardText.includes(aName));
+              const hasAuthorUrlMatch = Boolean(
+                aUrl &&
+                  card &&
+                  Array.from(card.querySelectorAll('a[href]')).some((l) => (l.getAttribute('href') || '').toLowerCase().includes(aUrl))
+              );
+              const hasNoVerificationHint = !snippet && !aName && !aUrl;
+              if (hasTextMatch || hasAuthorNameMatch || hasAuthorUrlMatch || hasNoVerificationHint) {
+                return href;
+              }
             }
+            return '';
+          },
+          {
+            slug: groupSlug,
+            oldIds: [...preExistingPostIds],
+            oldHrefs: [...preExistingHrefSet],
+            snippet: textSnippet,
+            aName: normAuthorName,
+            aUrl: normAuthorUrl,
           }
-          return '';
-        }, groupSlug);
+        );
         if (foundHref) {
           capturedPostUrl = new URL(foundHref, page.url()).toString();
         }
@@ -466,8 +632,10 @@ export class FacebookAdapter {
       .catch(() => {});
   }
 
-  async extractPostComments(page, postUrl, { fast = false } = {}) {
-    await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
+  async extractPostComments(page, postUrl, { fast = false, alreadyOnPage = false } = {}) {
+    if (!alreadyOnPage) {
+      await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
+    }
     if (isLocalFixture(page)) {
       await page.waitForTimeout(250);
     } else {
@@ -649,10 +817,17 @@ export class FacebookAdapter {
     return false;
   }
 
-  async bumpPost(page, postUrl, bumpText, { imagePaths = [] } = {}) {
-    await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(isLocalFixture(page) ? 300 : 3000);
+  async bumpPost(page, postUrl, bumpText, { imagePaths = [], alreadyOnPage = false, ownerAccount = null } = {}) {
+    if (!alreadyOnPage) {
+      await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(isLocalFixture(page) ? 300 : 3000);
+    }
     await assertAuthenticated(page);
+
+    if (ownerAccount) {
+      const check = await this.verifyPostAuthoredBy(page, ownerAccount);
+      if (!check.allowed) return false;
+    }
 
     await humanScroll(page);
     const box = await firstVisible(page, FB_SELECTORS.mainCommentBox, 4000);

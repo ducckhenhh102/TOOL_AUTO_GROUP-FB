@@ -1,7 +1,7 @@
 import { buildCommentFingerprint, normalizeGroupUrl, normalizeProfileUrl, normalizeText } from './normalize.js';
 
 const OTHER_POST_RE =
-  /cũng đã bình luận|đã trả lời bình luận|đã nêu bật|thước phim|từ chối bài viết|also commented|replied to a comment|mentioned you|highlighted a comment/i;
+  /cũng đã bình luận|đã trả lời bình luận|đã nêu bật|đã nhắc đến bạn|thước phim|từ chối bài viết|also commented|replied to a comment|mentioned you|highlighted a comment/i;
 const OWN_POST_PHRASE_RE = /bài viết của bạn|your post/i;
 const POST_APPROVAL_TEXT_RE =
   /đã (?:phê )?duyệt bài viết|bài viết của bạn[\s\S]*đã được (?:phê )?duyệt|approved your post|your post[\s\S]*(?:was|has been) approved/i;
@@ -93,11 +93,11 @@ export function isOwnPostCommentNotification(href, text = '') {
   const trimmedText = String(text || '').trim();
   if (trimmedText) {
     if (OTHER_POST_RE.test(trimmedText)) return false;
-    // Reject "bình luận về bài viết của <Tên người khác>" when not "của bạn"
-    if (/bình luận về bài viết của\s+/i.test(trimmedText) && !OWN_POST_PHRASE_RE.test(trimmedText)) {
+    // Reject "bình luận về bài viết của <Tên người khác>" or "bình luận về một bài viết" when not "của bạn"
+    if (/(?:bình luận về bài viết của\s+|bình luận về một bài viết|đã bình luận trong\s+)/i.test(trimmedText) && !OWN_POST_PHRASE_RE.test(trimmedText)) {
       return false;
     }
-    if (/commented on\s+.+?'s post/i.test(trimmedText) && !OWN_POST_PHRASE_RE.test(trimmedText)) {
+    if (/(?:commented on\s+.+?'s post|commented on a post)/i.test(trimmedText) && !OWN_POST_PHRASE_RE.test(trimmedText)) {
       return false;
     }
   } else if (!notifType) {
@@ -105,6 +105,33 @@ export function isOwnPostCommentNotification(href, text = '') {
   }
 
   return Boolean(notifType === 'group_comment' || OWN_POST_PHRASE_RE.test(trimmedText));
+}
+
+/**
+ * Checks whether a Facebook post's detected author matches the given account.
+ * Returns 'match', 'mismatch', or 'unknown'.
+ * @param {{ authorUrl?: string, authorName?: string }} postAuthor
+ * @param {{ fbProfileUrl?: string, fbProfileName?: string }} account
+ * @returns {'match' | 'mismatch' | 'unknown'}
+ */
+export function isPostAuthoredByAccount(postAuthor, account) {
+  const postUrl = normalizeProfileUrl(postAuthor?.authorUrl || '');
+  const postName = normalizeText(postAuthor?.authorName || '');
+  const accUrl = normalizeProfileUrl(account?.fbProfileUrl || '');
+  const accName = normalizeText(account?.fbProfileName || '');
+
+  const hasPostIdentity = Boolean(postUrl || postName);
+  const hasAccIdentity = Boolean(accUrl || accName);
+  if (!hasPostIdentity || !hasAccIdentity) return 'unknown';
+
+  if (postUrl && accUrl && postUrl.toLowerCase() === accUrl.toLowerCase()) {
+    return 'match';
+  }
+  if (postName && accName && postName === accName) {
+    return 'match';
+  }
+  // If both URLs are present and differ AND names don't match -> definitely another author
+  return 'mismatch';
 }
 
 /**

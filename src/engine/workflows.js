@@ -215,7 +215,11 @@ export class WorkflowRunner {
                 this._inFlightPostKeys.add(lockKey);
                 let result;
                 try {
-                  result = await this.adapter.postDiscussionToGroup(page, grp.url, picked.renderedText, { imagePaths });
+                  result = await this.adapter.postDiscussionToGroup(page, grp.url, picked.renderedText, {
+                    imagePaths,
+                    authorName: acc.fbProfileName || '',
+                    authorUrl: acc.fbProfileUrl || '',
+                  });
                 } finally {
                   this._inFlightPostKeys.delete(lockKey);
                 }
@@ -291,6 +295,34 @@ export class WorkflowRunner {
     );
 
     return summary;
+  }
+
+  async _verifyOwnPostOnPage(page, acc, targetUrl) {
+    if (typeof this.adapter?.verifyPostAuthoredBy !== 'function') {
+      return { allowed: true, status: 'skipped', navigated: false, postAuthor: null };
+    }
+    if (typeof page?.goto === 'function') {
+      await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+      const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(page.url?.() || '');
+      if (isLocal) {
+        await page.waitForTimeout?.(250);
+      } else {
+        await page
+          .waitForSelector?.('[role="main"] [role="article"], [role="main"] a[href]', { timeout: 4500 })
+          .catch(() => {});
+        await page.waitForTimeout?.(600);
+      }
+    }
+    const freshAcc = this.store.getAccount(acc.id) || acc;
+    const check = await this.adapter.verifyPostAuthoredBy(page, freshAcc);
+    if (check?.detectedAccount && (check.detectedAccount.fbProfileName || check.detectedAccount.fbProfileUrl)) {
+      this.store.upsertAccount({
+        id: acc.id,
+        ...(check.detectedAccount.fbProfileName && !freshAcc.fbProfileName ? { fbProfileName: check.detectedAccount.fbProfileName } : {}),
+        ...(check.detectedAccount.fbProfileUrl && !freshAcc.fbProfileUrl ? { fbProfileUrl: check.detectedAccount.fbProfileUrl } : {}),
+      });
+    }
+    return { ...check, navigated: true };
   }
 
   handlePostApprovalNotification(accountId, notif) {
@@ -470,27 +502,33 @@ export class WorkflowRunner {
                   if (nt && nt !== 'group_comment') continue;
                 }
 
-                // 2. If user posted MANUALLY in one of their SELECTED (enabled) groups, auto-track & reply!
+                // 2. If user posted MANUALLY in one of their SELECTED (enabled) groups, verify ownership on-page before saving!
                 if (!matchedPost && isStrictOwnPost && notifGroup && notifPid) {
                   const grp = enabledGroups.find((g) => normalizeGroupUrl(g.url) === notifGroup);
                   if (grp) {
-                    const canonicalPostUrl = `${notifGroup}/posts/${notifPid}/`;
-                    matchedPost = this.store.addPost({
-                      accountId: acc.id,
-                      groupId: grp.id,
-                      groupUrl: notifGroup,
-                      groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
-                      postUrl: canonicalPostUrl,
-                      contentSnippet: String(notif.text || 'Bài đăng thủ công của tài khoản').slice(0, 100),
-                      status: 'TRACKED',
-                      createdAt: this.now(),
-                    });
-                    accPosts.unshift(matchedPost);
+                    const canonicalPostUrl = `${notifGroup}/posts/${notifPid}`;
+                    const pendingKey = `candidate:${notifPid}`;
+                    if (!targetPostsMap.has(pendingKey)) {
+                      targetPostsMap.set(pendingKey, {
+                        post: null,
+                        pendingCreate: {
+                          accountId: acc.id,
+                          groupId: grp.id,
+                          groupUrl: notifGroup,
+                          groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
+                          postUrl: canonicalPostUrl,
+                          contentSnippet: String(notif.text || 'Bài đăng thủ công của tài khoản').slice(0, 100),
+                          status: 'TRACKED',
+                          createdAt: this.now(),
+                        },
+                        scanUrl: notif.href,
+                      });
+                    }
                   }
                 }
 
                 if (matchedPost) {
-                  targetPostsMap.set(matchedPost.id, { post: matchedPost, scanUrl: notif.href });
+                  targetPostsMap.set(matchedPost.id, { post: matchedPost, pendingCreate: null, scanUrl: notif.href });
                 }
               }
 
@@ -498,19 +536,19 @@ export class WorkflowRunner {
                 const trackWindowMs = (settings.trackWindowDays ?? 7) * 24 * 3600_000;
                 for (const p of accPosts) {
                   if (nowMs - (p.createdAt || 0) <= trackWindowMs && !targetPostsMap.has(p.id)) {
-                    targetPostsMap.set(p.id, { post: p, scanUrl: p.postUrl });
+                    targetPostsMap.set(p.id, { post: p, pendingCreate: null, scanUrl: p.postUrl });
                   }
                 }
               } else if (includeFallback) {
                 for (const p of selectFallbackSweepPosts(accPosts, nowMs, settings)) {
                   if (!targetPostsMap.has(p.id)) {
-                    targetPostsMap.set(p.id, { post: p, scanUrl: p.postUrl });
+                    targetPostsMap.set(p.id, { post: p, pendingCreate: null, scanUrl: p.postUrl });
                   }
                 }
               }
 
               let foundComments = 0;
-              for (const { post, scanUrl } of targetPostsMap.values()) {
+              for (const entry of targetPostsMap.values()) {
                 if (this._isInterrupted(acc.id)) break;
                 if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'reply', settings)) {
                   this.store.addLog({
@@ -522,7 +560,31 @@ export class WorkflowRunner {
                   break;
                 }
 
-                const comments = await this.adapter.extractPostComments(page, scanUrl);
+                const { scanUrl, pendingCreate } = entry;
+                let { post } = entry;
+
+                const ownership = await this._verifyOwnPostOnPage(page, acc, scanUrl);
+                if (!ownership.allowed) {
+                  if (post) {
+                    this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
+                  }
+                  const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
+                  this.store.addLog({
+                    level: 'warn',
+                    accountId: acc.id,
+                    flow: 'reply',
+                    message: `Chặn trả lời: bài viết là của "${otherAuthor}", không phải của "${acc.name}"${post ? ' — đã ngừng theo dõi bài này' : ''}.`,
+                  });
+                  continue;
+                }
+
+                if (!post && pendingCreate) {
+                  post = this.store.addPost(pendingCreate);
+                  accPosts.unshift(post);
+                }
+                if (!post) continue;
+
+                const comments = await this.adapter.extractPostComments(page, scanUrl, { alreadyOnPage: ownership.navigated });
                 foundComments += comments.length;
                 this.store.updatePost(post.id, { lastScannedAt: this.now() });
                 let currentReplyCount = post.replyCount || 0;
@@ -625,32 +687,56 @@ export class WorkflowRunner {
           return normalizeUrlBase(p.postUrl) === normalizeUrlBase(notif.href);
         });
 
-        // Allow manual posts authored by this account inside selected (enabled) groups
+        let pendingCreate = null;
         if (!post && notifGroup && notifPid) {
           const grp = enabledGroups.find((g) => normalizeGroupUrl(g.url) === notifGroup);
           if (!grp) return;
-          post = this.store.addPost({
+          pendingCreate = {
             accountId,
             groupId: grp.id,
             groupUrl: notifGroup,
             groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
-            postUrl: `${notifGroup}/posts/${notifPid}/`,
+            postUrl: `${notifGroup}/posts/${notifPid}`,
             contentSnippet: String(notif.text || 'Bài đăng thủ công của tài khoản').slice(0, 100),
             status: 'TRACKED',
             createdAt: this.now(),
-          });
+          };
         }
-        if (!post) return;
+        if (!post && !pendingCreate) return;
 
+        const targetLabel = post?.groupName || pendingCreate?.groupName || post?.postUrl || notif.href;
         this.store.addLog({
           level: 'info',
           accountId,
           flow: 'reply',
-          message: `Real-time: Phát hiện bình luận mới tại "${post.groupName || post.postUrl}", đang mở trả lời ngay...`,
+          message: `Real-time: Phát hiện bình luận mới tại "${targetLabel}", đang kiểm tra tác giả bài viết...`,
         });
 
         await this.browserManager.withAccountPage(accountId, { headless: settings.headless }, async (page) => {
-          const comments = await this.adapter.extractPostComments(page, notif.href, { fast: true });
+          const ownership = await this._verifyOwnPostOnPage(page, acc, notif.href);
+          if (!ownership.allowed) {
+            if (post) {
+              this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
+            }
+            const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
+            this.store.addLog({
+              level: 'warn',
+              accountId,
+              flow: 'reply',
+              message: `Real-time: Chặn trả lời vì bài viết là của "${otherAuthor}", không phải bài của "${acc.name}".`,
+            });
+            return;
+          }
+
+          if (!post && pendingCreate) {
+            post = this.store.addPost(pendingCreate);
+          }
+          if (!post) return;
+
+          const comments = await this.adapter.extractPostComments(page, notif.href, {
+            fast: true,
+            alreadyOnPage: ownership.navigated,
+          });
           this.store.updatePost(post.id, { lastScannedAt: this.now() });
           let currentReplyCount = post.replyCount || 0;
 
@@ -751,12 +837,29 @@ export class WorkflowRunner {
                   break;
                 }
 
+                const ownership = await this._verifyOwnPostOnPage(page, acc, post.postUrl);
+                if (!ownership.allowed) {
+                  this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
+                  const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
+                  this.store.addLog({
+                    level: 'warn',
+                    accountId: acc.id,
+                    flow: 'bump',
+                    message: `Chặn bình luận lại: bài tại "${grp.name}" là của "${otherAuthor}", không phải bài của "${acc.name}" — đã tự ngừng theo dõi.`,
+                  });
+                  continue;
+                }
+
                 const picked = pickTemplate(this.store.listTemplates('bump'), this.store.getLastUsedTemplateId('bump'), this.rng);
                 if (!picked) break;
                 this.store.markTemplateUsed('bump', picked.id);
                 const imagePaths = await this._resolveTemplateImages(picked.images, { single: true });
 
-                const ok = await this.adapter.bumpPost(page, post.postUrl, picked.renderedText, { imagePaths });
+                const ok = await this.adapter.bumpPost(page, post.postUrl, picked.renderedText, {
+                  imagePaths,
+                  alreadyOnPage: ownership.navigated,
+                  ownerAccount: acc,
+                });
                 if (ok) {
                   this.store.markGroupBumped(grp.id, dateKey);
                   this.store.incrementDailyStat(acc.id, 'bump', dateKey);
