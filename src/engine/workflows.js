@@ -624,7 +624,8 @@ export class WorkflowRunner {
                 for (const c of comments) {
                   if (this._isInterrupted(acc.id)) break;
                   if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'reply', settings)) break;
-                  const decision = shouldReplyToComment(c, post.id, allAccounts, this.store.getRepliedKeySet());
+                  // Skip only the post owner's own comments; reply to everyone else (including sibling cross-comments)
+                  const decision = shouldReplyToComment(c, post.id, [acc], this.store.getRepliedKeySet());
                   if (!decision.reply) continue;
 
                   const picked = pickTemplate(this.store.listTemplates('reply'), this.store.getLastUsedTemplateId('reply'), this.rng);
@@ -781,7 +782,8 @@ export class WorkflowRunner {
           for (const c of comments) {
             if (this._isInterrupted(accountId)) break;
             if (!hasQuota(this.store.getDailyStats(accountId, dateKey), 'reply', settings)) break;
-            const decision = shouldReplyToComment(c, post.id, allAccounts, this.store.getRepliedKeySet());
+            // Skip only the post owner's own comments; reply to everyone else (including sibling cross-comments)
+            const decision = shouldReplyToComment(c, post.id, [acc], this.store.getRepliedKeySet());
             if (!decision.reply) continue;
 
             const picked = pickTemplate(this.store.listTemplates('reply'), this.store.getLastUsedTemplateId('reply'), this.rng);

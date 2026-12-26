@@ -86,7 +86,7 @@ test('runDailyPostSlot posts to due groups, saves TRACKED & PENDING_APPROVAL, an
   assert.equal(nextDayCalls, 0, 'Auto-disabled moderated group must not be posted to on the next day');
 });
 
-test('runNotificationAndReplyScan promotes pending approval, replies to customer only, and skips own accounts', async () => {
+test('runNotificationAndReplyScan promotes pending approval, replies to customers and sibling cross-comments, and skips post owner self-comment', async () => {
   const { store, browserManager, queue } = await setupWorkflowEnv();
   const g1 = store.addGroup({ url: 'https://www.facebook.com/groups/g1', accountId: 'a1', name: 'Chợ Tốt' });
   const pendingPost = store.addPost({
@@ -119,7 +119,8 @@ test('runNotificationAndReplyScan promotes pending approval, replies to customer
     extractPostComments: async (_page, postUrl) => {
       if (postUrl.includes('/555')) {
         return [
-          { commentId: 'c-own2', authorUrl: 'https://www.facebook.com/nick2?ref=1', authorName: 'Nick Hai', text: 'Up' },
+          { commentId: 'c-self', authorUrl: 'https://www.facebook.com/nick1?ref=1', authorName: 'Nick Một', text: 'Up bài' },
+          { commentId: 'c-sibling', authorUrl: 'https://www.facebook.com/nick2?ref=1', authorName: 'Nick Hai', text: 'Còn xe không bạn?' },
           { commentId: 'c-cust', authorUrl: 'https://www.facebook.com/khach99', authorName: 'Khách 99', text: 'Cho xin giá' },
         ];
       }
@@ -143,11 +144,14 @@ test('runNotificationAndReplyScan promotes pending approval, replies to customer
 
   const res = await wf.runNotificationAndReplyScan({ includeFallback: false });
   assert.equal(res.promoted, 1);
-  assert.equal(res.replied, 1);
-  assert.deepEqual(repliedTargets, [{ commentId: 'c-cust', replyText: 'Liên hệ 0909123456 ạ' }]);
+  assert.equal(res.replied, 2);
+  assert.deepEqual(repliedTargets, [
+    { commentId: 'c-sibling', replyText: 'Liên hệ 0909123456 ạ' },
+    { commentId: 'c-cust', replyText: 'Liên hệ 0909123456 ạ' },
+  ]);
   assert.equal(store.listPosts().find((p) => p.id === pendingPost.id).status, 'TRACKED');
   assert.equal(store.listPosts().find((p) => p.id === pendingPost.id).postUrl, 'https://www.facebook.com/groups/g1/posts/999');
-  assert.equal(store.listPosts().find((p) => p.id === trackedPost.id).replyCount, 1);
+  assert.equal(store.listPosts().find((p) => p.id === trackedPost.id).replyCount, 2);
 });
 
 test('runAutoBump bumps 1 eligible post per group per day within 24h & 6h idle', async () => {
