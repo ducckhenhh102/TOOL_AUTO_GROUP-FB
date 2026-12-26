@@ -20,6 +20,12 @@ const filterState = {
   postsDateRange: '',
   postsDate: '',
   postsMonth: '',
+  commentsAccount: '',
+  commentsType: '',
+  commentsQuery: '',
+  commentsDateRange: '',
+  commentsDate: '',
+  commentsMonth: '',
   logs: '',
   logLevel: '',
   templateType: 'all',
@@ -419,12 +425,15 @@ function renderAll() {
   document.getElementById('nav-count-groups').textContent = state.groups.length;
   document.getElementById('nav-count-templates').textContent = state.templates.length;
   document.getElementById('nav-count-posts').textContent = state.posts.filter((p) => p.status === 'TRACKED').length;
+  const cmtNavEl = document.getElementById('nav-count-comments');
+  if (cmtNavEl) cmtNavEl.textContent = (state.commentLogs || []).length;
 
   renderOverview();
   renderAccounts();
   renderGroups();
   renderTemplates();
   renderPosts();
+  renderComments();
   renderSettings();
   renderLogs(state.logs || []);
 }
@@ -1286,6 +1295,126 @@ function renderPosts() {
     .join('');
 }
 
+const COMMENT_TYPE_LABELS = {
+  reply: ['💬 Trả lời khách', 'badge-ready'],
+  bump: ['🔼 Bình luận lại', 'badge-warn'],
+  cross: ['🤝 Cmt chéo', 'badge-running'],
+};
+
+function matchesDateFilterValues(createdAt, range, exactDate, exactMonth) {
+  if (!range && !exactDate && !exactMonth) return true;
+  if (!createdAt) return false;
+  const dateStr = toLocalDateStr(createdAt);
+  if (!dateStr) return false;
+  if (exactDate) return dateStr === exactDate;
+  if (exactMonth) return dateStr.startsWith(`${exactMonth}-`);
+  const now = new Date();
+  const todayStr = toLocalDateStr(now.getTime());
+  if (range === 'today') return dateStr === todayStr;
+  if (range === 'yesterday') {
+    const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    return dateStr === toLocalDateStr(y.getTime());
+  }
+  if (range === '7d') {
+    const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
+    return createdAt >= cutoff;
+  }
+  if (range === 'month') return dateStr.slice(0, 7) === todayStr.slice(0, 7);
+  return true;
+}
+
+function renderComments() {
+  const tbody = document.getElementById('comments-tbody');
+  if (!tbody) return;
+  filterState.commentsAccount = populateAccountFilter('comments-filter-account', filterState.commentsAccount);
+  const accMap = new Map(state.accounts.map((a) => [a.id, a.name]));
+  const clearDateBtn = document.getElementById('btn-clear-comments-date');
+  if (clearDateBtn) {
+    clearDateBtn.classList.toggle('hidden', !filterState.commentsDate && !filterState.commentsMonth);
+  }
+
+  const allComments = Array.isArray(state.commentLogs) ? state.commentLogs : [];
+  const q = filterState.commentsQuery.trim().toLowerCase();
+  const filtered = [...allComments]
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .filter((c) => {
+      if (filterState.commentsAccount && c.accountId !== filterState.commentsAccount) return false;
+      if (filterState.commentsType && c.type !== filterState.commentsType) return false;
+      if (!matchesDateFilterValues(c.createdAt, filterState.commentsDateRange, filterState.commentsDate, filterState.commentsMonth)) {
+        return false;
+      }
+      if (q) {
+        const hay = `${c.groupName || ''} ${c.commentText || ''} ${c.targetAuthor || ''} ${c.postUrl || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+  const uniqueGroups = new Set(
+    filtered.map((c) => c.groupUrl || c.groupName || c.groupId).filter(Boolean)
+  ).size;
+  const countHint = document.getElementById('comments-count-hint');
+  if (countHint) {
+    countHint.textContent = allComments.length
+      ? `Hiển thị ${filtered.length}/${allComments.length} lượt cmt (${uniqueGroups} nhóm)`
+      : '';
+  }
+
+  if (filtered.length === 0) {
+    const emptyMsg =
+      allComments.length === 0
+        ? 'Chưa có lịch sử bình luận nào được ghi nhận.'
+        : 'Không có bình luận nào khớp bộ lọc đang chọn.';
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${emptyMsg}</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered
+    .map((c) => {
+      const [typeLabel, typeCls] = COMMENT_TYPE_LABELS[c.type] || ['Bình luận', 'badge-muted'];
+      const accName = accMap.get(c.accountId) || 'Không rõ';
+      const ownerName = c.postOwnerAccountId ? accMap.get(c.postOwnerAccountId) || '' : '';
+      const subTarget =
+        c.type === 'cross' && (c.targetAuthor || ownerName)
+          ? `<div class="muted" style="margin-top:3px;">→ bài của ${esc(c.targetAuthor || ownerName)}</div>`
+          : c.type === 'reply' && c.targetAuthor
+            ? `<div class="muted" style="margin-top:3px;">→ rep ${esc(c.targetAuthor)}</div>`
+            : '';
+      return `
+      <tr>
+        <td>
+          <strong>${esc(c.groupName || 'Nhóm Facebook')}</strong>
+          <div class="post-links-row">
+            ${
+              c.postUrl
+                ? `<a href="${safeHref(c.postUrl)}" target="_blank" rel="noopener noreferrer">Mở bài viết ↗</a>
+                   <button type="button" class="mini-chip" data-url="${esc(c.postUrl)}" onclick="copyPostUrl(this.dataset.url)">Copy link</button>`
+                : '<span class="muted">Không có link</span>'
+            }
+          </div>
+        </td>
+        <td><span class="badge ${typeCls}">${typeLabel}</span></td>
+        <td>
+          <span class="acc-pill">${esc(accName)}</span>
+          ${subTarget}
+        </td>
+        <td style="max-width:300px; word-break:break-word;">
+          <div>${c.commentText ? esc(c.commentText) : '<span class="muted">(Chỉ gửi ảnh)</span>'}</div>
+          ${c.hasImage ? '<span class="badge badge-muted" style="margin-top:4px;">📷 Có ảnh</span>' : ''}
+        </td>
+        <td class="post-time-cell" title="${esc(fmtTime(c.createdAt))}">${formatPostDateTimeHtml(c.createdAt)}</td>
+        <td>
+          <button class="btn btn-soft-danger btn-sm" data-id="${esc(c.id)}" onclick="deleteCommentRecord(this.dataset.id)">Xóa</button>
+        </td>
+      </tr>`;
+    })
+    .join('');
+}
+
+window.deleteCommentRecord = async (id) => {
+  await api(`/api/comments/${encodeURIComponent(id)}`, 'DELETE');
+};
+
 function renderSlotChips() {
   const container = document.getElementById('slot-chips');
   if (!currentSlots.length) {
@@ -2116,6 +2245,72 @@ if (groupsSearchEl) {
 document.getElementById('posts-filter-account').addEventListener('change', (e) => {
   filterState.posts = e.target.value;
   if (state) renderPosts();
+});
+document.getElementById('comments-filter-account')?.addEventListener('change', (e) => {
+  filterState.commentsAccount = e.target.value;
+  if (state) renderComments();
+});
+document.getElementById('comments-search-input')?.addEventListener('input', (e) => {
+  filterState.commentsQuery = e.target.value || '';
+  if (state) renderComments();
+});
+const commentsTypeTabs = document.getElementById('comments-type-tabs');
+if (commentsTypeTabs) {
+  commentsTypeTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pill-tab');
+    if (!btn) return;
+    filterState.commentsType = btn.dataset.type || '';
+    commentsTypeTabs.querySelectorAll('.pill-tab').forEach((b) => b.classList.toggle('active', b === btn));
+    if (state) renderComments();
+  });
+}
+const commentsDateTabs = document.getElementById('comments-date-tabs');
+const commentsDateInput = document.getElementById('comments-filter-date');
+const commentsMonthInput = document.getElementById('comments-filter-month');
+const clearCommentsDateBtn = document.getElementById('btn-clear-comments-date');
+function syncCommentDateTabsUi(activeRange) {
+  if (!commentsDateTabs) return;
+  commentsDateTabs.querySelectorAll('.pill-tab').forEach((b) => {
+    b.classList.toggle('active', (b.dataset.range || '') === activeRange);
+  });
+}
+if (commentsDateTabs) {
+  commentsDateTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pill-tab');
+    if (!btn) return;
+    filterState.commentsDateRange = btn.dataset.range || '';
+    filterState.commentsDate = '';
+    filterState.commentsMonth = '';
+    if (commentsDateInput) commentsDateInput.value = '';
+    if (commentsMonthInput) commentsMonthInput.value = '';
+    syncCommentDateTabsUi(filterState.commentsDateRange);
+    if (state) renderComments();
+  });
+}
+commentsDateInput?.addEventListener('change', (e) => {
+  filterState.commentsDate = e.target.value || '';
+  filterState.commentsMonth = '';
+  filterState.commentsDateRange = '';
+  if (commentsMonthInput) commentsMonthInput.value = '';
+  syncCommentDateTabsUi(filterState.commentsDate ? '__custom__' : '');
+  if (state) renderComments();
+});
+commentsMonthInput?.addEventListener('change', (e) => {
+  filterState.commentsMonth = e.target.value || '';
+  filterState.commentsDate = '';
+  filterState.commentsDateRange = '';
+  if (commentsDateInput) commentsDateInput.value = '';
+  syncCommentDateTabsUi(filterState.commentsMonth ? '__custom__' : '');
+  if (state) renderComments();
+});
+clearCommentsDateBtn?.addEventListener('click', () => {
+  filterState.commentsDate = '';
+  filterState.commentsMonth = '';
+  filterState.commentsDateRange = '';
+  if (commentsDateInput) commentsDateInput.value = '';
+  if (commentsMonthInput) commentsMonthInput.value = '';
+  syncCommentDateTabsUi('');
+  if (state) renderComments();
 });
 document.getElementById('log-filter-account').addEventListener('change', (e) => {
   filterState.logs = e.target.value;

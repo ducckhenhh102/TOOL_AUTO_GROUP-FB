@@ -110,6 +110,7 @@ function createEmptyDb() {
     templates: [],
     lastUsedTemplateByType: {},
     posts: [],
+    commentLogs: [],
     repliedComments: {},
     completedSlots: {},
     bumpedGroupDates: {},
@@ -183,6 +184,7 @@ export class Store extends EventEmitter {
         accounts: migratedAccounts,
         lastUsedTemplateByType: loaded.lastUsedTemplateByType || {},
         repliedComments: loaded.repliedComments || {},
+        commentLogs: Array.isArray(loaded.commentLogs) ? loaded.commentLogs.slice(0, 2000) : [],
         completedSlots: loaded.completedSlots || {},
         bumpedGroupDates: loaded.bumpedGroupDates || {},
         crossCommentHistory: loaded.crossCommentHistory || {},
@@ -242,6 +244,7 @@ export class Store extends EventEmitter {
       groups: this.data.groups.map((g) => ({ ...g })),
       templates: this.data.templates.map((t) => ({ ...t })),
       posts: this.data.posts.map((p) => ({ ...p })),
+      commentLogs: (this.data.commentLogs || []).slice(0, 500).map((c) => ({ ...c })),
       dailyStats: structuredClone(this.data.dailyStats),
       logs: this.data.logs.slice(-200),
     };
@@ -788,5 +791,45 @@ export class Store extends EventEmitter {
 
   listLogs(limit = 200) {
     return this.data.logs.slice(-limit);
+  }
+
+  addCommentRecord(input) {
+    const record = {
+      id: `cmt_${crypto.randomUUID().slice(0, 8)}`,
+      type: input.type || 'reply', // 'reply' | 'bump' | 'cross'
+      accountId: input.accountId || '',
+      postOwnerAccountId: input.postOwnerAccountId || '',
+      postId: input.postId || '',
+      postUrl: input.postUrl || '',
+      groupId: input.groupId || '',
+      groupUrl: input.groupUrl || '',
+      groupName: input.groupName || '',
+      targetAuthor: input.targetAuthor || '',
+      commentText: String(input.commentText || '').slice(0, 300),
+      hasImage: Boolean(input.hasImage),
+      createdAt: input.createdAt || Date.now(),
+    };
+    if (!Array.isArray(this.data.commentLogs)) this.data.commentLogs = [];
+    this.data.commentLogs.unshift(record);
+    if (this.data.commentLogs.length > 2000) {
+      this.data.commentLogs = this.data.commentLogs.slice(0, 2000);
+    }
+    this._emitState();
+    return { ...record };
+  }
+
+  listCommentRecords(limit = 500) {
+    return (this.data.commentLogs || []).slice(0, limit).map((c) => ({ ...c }));
+  }
+
+  deleteCommentRecord(id) {
+    if (!Array.isArray(this.data.commentLogs)) return false;
+    const before = this.data.commentLogs.length;
+    this.data.commentLogs = this.data.commentLogs.filter((c) => c.id !== id);
+    if (this.data.commentLogs.length !== before) {
+      this._emitState();
+      return true;
+    }
+    return false;
   }
 }

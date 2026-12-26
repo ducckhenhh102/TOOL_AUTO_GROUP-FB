@@ -564,6 +564,15 @@ export function createHttpServer({
         if (method === 'DELETE') return sendJson(res, 200, { ok: store.deletePost(id) });
       }
 
+      // Comment history
+      if (method === 'GET' && pathname === '/api/comments') {
+        return sendJson(res, 200, { comments: store.listCommentRecords(500) });
+      }
+      const cmtMatch = pathname.match(/^\/api\/comments\/([^/]+)$/);
+      if (cmtMatch && method === 'DELETE') {
+        return sendJson(res, 200, { ok: store.deleteCommentRecord(cmtMatch[1]) });
+      }
+
       // Settings & manual actions
       if (method === 'PUT' && pathname === '/api/settings') {
         return sendJson(res, 200, store.updateSettings(await readBody(req)));

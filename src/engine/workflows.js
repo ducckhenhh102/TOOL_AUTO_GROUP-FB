@@ -676,6 +676,20 @@ export class WorkflowRunner {
                       replyCount: currentReplyCount,
                       lastCustomerCommentAt: this.now(),
                     });
+                    this.store.addCommentRecord({
+                      type: 'reply',
+                      accountId: acc.id,
+                      postOwnerAccountId: post.accountId,
+                      postId: post.id,
+                      postUrl: post.postUrl || scanUrl,
+                      groupId: post.groupId,
+                      groupUrl: post.groupUrl,
+                      groupName: post.groupName,
+                      targetAuthor: c.authorName || 'Khách',
+                      commentText: picked.renderedText,
+                      hasImage: imagePaths.length > 0,
+                      createdAt: this.now(),
+                    });
                     summary.replied += 1;
                     this.store.addLog({
                       level: 'info',
@@ -836,6 +850,20 @@ export class WorkflowRunner {
                 replyCount: currentReplyCount,
                 lastCustomerCommentAt: this.now(),
               });
+              this.store.addCommentRecord({
+                type: 'reply',
+                accountId,
+                postOwnerAccountId: post.accountId,
+                postId: post.id,
+                postUrl: post.postUrl || canonicalScanUrl,
+                groupId: post.groupId,
+                groupUrl: post.groupUrl,
+                groupName: post.groupName,
+                targetAuthor: c.authorName || 'Khách',
+                commentText: picked.renderedText,
+                hasImage: imagePaths.length > 0,
+                createdAt: this.now(),
+              });
               summary.replied += 1;
               this.store.addLog({
                 level: 'info',
@@ -950,6 +978,20 @@ export class WorkflowRunner {
                   this.store.updatePost(post.id, {
                     bumpCount: (post.bumpCount || 0) + 1,
                     lastBumpedAt: this.now(),
+                  });
+                  this.store.addCommentRecord({
+                    type: 'bump',
+                    accountId: acc.id,
+                    postOwnerAccountId: post.accountId,
+                    postId: post.id,
+                    postUrl: post.postUrl,
+                    groupId: grp.id,
+                    groupUrl: grp.url || post.groupUrl,
+                    groupName: grp.name || post.groupName,
+                    targetAuthor: '',
+                    commentText: picked.renderedText,
+                    hasImage: imagePaths.length > 0,
+                    createdAt: this.now(),
                   });
                   summary.bumped += 1;
                   this.store.addLog({
@@ -1110,6 +1152,20 @@ export class WorkflowRunner {
                     this.store.updatePost(post.id, {
                       crossCommentCount: (post.crossCommentCount || 0) + 1,
                       lastCrossCommentedAt: this.now(),
+                    });
+                    this.store.addCommentRecord({
+                      type: 'cross',
+                      accountId: commenter.id,
+                      postOwnerAccountId: postOwner.id,
+                      postId: post.id,
+                      postUrl: post.postUrl,
+                      groupId: post.groupId,
+                      groupUrl: post.groupUrl,
+                      groupName: post.groupName,
+                      targetAuthor: postOwner.name || '',
+                      commentText: picked.renderedText,
+                      hasImage: imagePaths.length > 0,
+                      createdAt: this.now(),
                     });
                     summary.commented += 1;
                     this.store.addLog({
