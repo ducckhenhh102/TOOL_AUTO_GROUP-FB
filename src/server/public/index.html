@@ -12,7 +12,7 @@
 </head>
 <body>
   <div class="layout">
-    <!-- Clean Step-by-Step Light Sidebar -->
+    <!-- Clean Sidebar Navigation -->
     <aside class="sidebar">
       <div class="sidebar-top">
         <div class="brand">
@@ -23,18 +23,13 @@
           </div>
           <div class="brand-meta">
             <div class="brand-title">FB Group Auto</div>
-            <div class="brand-sub">Đăng bài • Trả lời • Bình luận lại</div>
+            <div class="brand-sub">Tự động hóa nhóm FB</div>
           </div>
-        </div>
-
-        <div class="sys-pill" id="sidebar-sys-status">
-          <span class="dot dot-ok"></span>
-          <span>Tự động đang bật</span>
         </div>
       </div>
 
       <nav class="nav" id="nav-tabs" aria-label="Điều hướng chính">
-        <div class="nav-group-label">Bảng điều khiển</div>
+        <div class="nav-group-label">Điều hành</div>
         <button class="nav-btn active" data-tab="overview">
           <span class="nav-icon">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg>
@@ -42,10 +37,10 @@
           <span class="nav-label">Tổng quan</span>
         </button>
 
-        <div class="nav-group-label">Thiết lập theo bước</div>
+        <div class="nav-group-label">Thiết lập (1 → 3)</div>
         <button class="nav-btn" data-tab="accounts">
           <span class="nav-step-num">1</span>
-          <span class="nav-label">Tài khoản Facebook</span>
+          <span class="nav-label">Tài khoản</span>
           <span class="nav-count" id="nav-count-accounts">0</span>
         </button>
         <button class="nav-btn" data-tab="groups">
@@ -55,11 +50,11 @@
         </button>
         <button class="nav-btn" data-tab="templates">
           <span class="nav-step-num">3</span>
-          <span class="nav-label">Mẫu chữ &amp; ảnh</span>
+          <span class="nav-label">Mẫu nội dung</span>
           <span class="nav-count" id="nav-count-templates">0</span>
         </button>
 
-        <div class="nav-group-label">Theo dõi &amp; Lịch chạy</div>
+        <div class="nav-group-label">Quản lý</div>
         <button class="nav-btn" data-tab="posts">
           <span class="nav-icon">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -76,714 +71,820 @@
       </nav>
 
       <div class="sidebar-footer">
-        <button id="btn-master-pause" class="btn btn-warn full">⏸ Tạm dừng toàn bộ</button>
+        <div class="sys-pill-mini" id="sidebar-sys-status">
+          <span class="dot dot-ok"></span>
+          <span>Đang chạy tự động</span>
+        </div>
         <div class="sse-footer" id="sse-status">Đang kết nối...</div>
       </div>
     </aside>
 
-    <!-- Main Workspace -->
-    <main class="main">
-      <div class="main-inner">
-        <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-
-        <!-- TAB 1: TỔNG QUAN -->
-        <section class="tab-panel active" id="tab-overview">
-          <header class="page-head">
-            <div>
-              <h1>Tổng quan hôm nay</h1>
-              <p class="page-sub">Bấm nút bên phải để chạy thủ công ngay, hoặc để tool tự chạy theo lịch</p>
-            </div>
-            <div class="actions-row">
-              <button class="btn btn-primary" id="btn-post-now" title="Chạy đăng bài ngay cho toàn bộ các nick đang bật">
-                <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-                Đăng bài ngay
-              </button>
-              <button class="btn btn-outline" id="btn-scan-now" title="Kiểm tra thông báo và trả lời khách ngay">
-                <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                Quét bình luận
-              </button>
-              <button class="btn btn-outline" id="btn-bump-now" title="Bình luận lại vào bài viết cũ để kéo bài lên đầu nhóm">
-                <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
-                Bình luận lại bài cũ
-              </button>
-            </div>
-          </header>
-
-          <div id="onboarding-banner" class="onboarding-card hidden"></div>
-          <div class="stats-grid" id="overview-stats"></div>
-          <div class="cards-grid" id="overview-accounts"></div>
-
-          <div class="card log-card">
-            <div class="card-head">
-              <div>
-                <h2>Hoạt động gần đây</h2>
-                <p class="muted">Cập nhật trực tiếp từng bước tool đang thực hiện</p>
-              </div>
-              <div class="toolbar-controls">
-                <div class="pill-tabs" id="log-level-tabs" role="tablist" aria-label="Lọc mức nhật ký">
-                  <button type="button" class="pill-tab active" data-level="">Tất cả</button>
-                  <button type="button" class="pill-tab" data-level="warn">Cảnh báo</button>
-                  <button type="button" class="pill-tab" data-level="error">Lỗi</button>
-                </div>
-                <select id="log-filter-account" class="filter-select" aria-label="Lọc nhật ký theo tài khoản">
-                  <option value="">Tất cả nick</option>
-                </select>
-              </div>
-            </div>
-            <div class="log-feed" id="log-list"></div>
+    <!-- Right Workspace: Prominent Top Command Bar + Main Content -->
+    <div class="workspace">
+      <header class="topbar" id="global-topbar">
+        <div class="topbar-left">
+          <div class="topbar-status" id="topbar-status-badge">
+            <span class="dot dot-ok"></span>
+            <strong id="topbar-status-title">Hệ thống đang chạy tự động</strong>
           </div>
-        </section>
+          <span class="topbar-next" id="topbar-next-slot">Đang tính lượt đăng tiếp theo...</span>
+        </div>
+        <div class="topbar-right">
+          <button id="btn-master-pause" class="btn btn-warn">⏸ Tạm dừng toàn bộ</button>
+        </div>
+      </header>
 
-        <!-- TAB 2: TÀI KHOẢN -->
-        <section class="tab-panel" id="tab-accounts">
-          <header class="page-head">
-            <div>
-              <h1>Bước 1: Tài khoản Facebook</h1>
-              <p class="page-sub">Thêm nick, đăng nhập 1 lần duy nhất. Chạy 2–3 nick song song: Nick 1 dùng mạng nhà, từ Nick 2 gắn Proxy tĩnh VN.</p>
-            </div>
-          </header>
+      <main class="main">
+        <div class="main-inner">
+          <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-          <div class="card card-accent">
-            <div class="card-head" style="margin-bottom:10px;">
+          <!-- TAB 1: TỔNG QUAN -->
+          <section class="tab-panel active" id="tab-overview">
+            <header class="page-head">
               <div>
-                <h2>Thêm nick Facebook mới</h2>
-                <p class="muted">Điền tên dễ nhớ — ô Proxy chỉ cần điền từ nick thứ 2 trở đi</p>
+                <h1>Bảng điều hành hôm nay</h1>
+                <p class="page-sub">Bấm nhanh 1 trong 3 nút dưới nếu muốn chạy ngay, hoặc để tool tự chạy đúng giờ</p>
               </div>
-            </div>
-            <form id="form-add-account" class="inline-form">
-              <input type="text" id="acc-name-input" placeholder="Tên nick (ví dụ: Nick Chính, Nick Phụ 2)" required />
-              <input type="text" id="acc-proxy-input" placeholder="Proxy (để trống nếu dùng mạng nhà)" autocomplete="off" />
-              <button type="submit" class="btn btn-primary">+ Thêm nick</button>
-            </form>
-            <p class="help-text" style="margin-top:8px;">Hỗ trợ dán nhanh: <code>ip:port</code> • <code>ip:port:user:pass</code> • <code>socks5://user:pass@ip:port</code></p>
-          </div>
+            </header>
 
-          <div class="cards-grid accounts-grid" id="accounts-list"></div>
-        </section>
+            <div id="onboarding-banner" class="onboarding-card hidden"></div>
 
-        <!-- TAB 3: NHÓM -->
-        <section class="tab-panel" id="tab-groups">
-          <header class="page-head">
-            <div>
-              <h1>Bước 2: Nhóm của từng nick</h1>
-              <p class="page-sub">Chọn nick ở thanh bên dưới để quét và bật/tắt nhóm riêng — nick nào chỉ đăng đúng nhóm của nick đó</p>
-            </div>
-            <div class="actions-row">
-              <button type="button" class="btn btn-primary" id="btn-scan-all-groups">
-                <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                Quét song song tất cả nick
-              </button>
-              <button type="button" class="btn btn-outline" id="btn-post-account-now">
-                <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-                Đăng bài cho nick này
-              </button>
-            </div>
-          </header>
-
-          <!-- Single Clean Account Tabs Strip -->
-          <div class="acc-tabs-bar" id="groups-account-tabs" role="tablist" aria-label="Chọn tài khoản để quét và quản lý nhóm"></div>
-          <div class="isolation-strip hidden" id="groups-active-banner"></div>
-
-          <div class="card">
-            <div class="scan-bar-row">
-              <div class="section-head">
-                <div class="section-icon icon-blue">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <!-- 3 Big Clear One-Click Action Cards -->
+            <div class="quick-actions-grid">
+              <button type="button" class="quick-action-card is-primary" id="btn-post-now">
+                <span class="qa-icon icon-blue">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                </span>
+                <div class="qa-text">
+                  <strong>Đăng bài ngay</strong>
+                  <span>Đăng đồng loạt lên các nhóm đang bật của tất cả nick</span>
                 </div>
+              </button>
+              <button type="button" class="quick-action-card" id="btn-scan-now">
+                <span class="qa-icon icon-green">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                </span>
+                <div class="qa-text">
+                  <strong>Trả lời khách ngay</strong>
+                  <span>Kiểm tra thông báo và trả lời bình luận khách mới</span>
+                </div>
+              </button>
+              <button type="button" class="quick-action-card" id="btn-bump-now">
+                <span class="qa-icon icon-amber">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
+                </span>
+                <div class="qa-text">
+                  <strong>Bình luận lại bài cũ</strong>
+                  <span>Kéo các bài viết cũ của bạn nổi lên lại đầu nhóm</span>
+                </div>
+              </button>
+            </div>
+
+            <div class="stats-grid" id="overview-stats"></div>
+            <div class="cards-grid" id="overview-accounts"></div>
+
+            <div class="card log-card">
+              <div class="card-head">
                 <div>
-                  <h2 id="scan-card-title">Quét tự động nhóm đã tham gia</h2>
-                  <p class="muted" id="scan-groups-status">Bấm quét để lấy danh sách nhóm từ Facebook rồi tick chọn</p>
+                  <h2>Hoạt động gần đây</h2>
+                  <p class="muted">Hiển thị trực tiếp từng thao tác của tool theo thời gian thực</p>
                 </div>
+                <div class="toolbar-controls">
+                  <div class="pill-tabs" id="log-level-tabs" role="tablist" aria-label="Lọc mức nhật ký">
+                    <button type="button" class="pill-tab active" data-level="">Tất cả</button>
+                    <button type="button" class="pill-tab" data-level="warn">Cảnh báo</button>
+                    <button type="button" class="pill-tab" data-level="error">Lỗi</button>
+                  </div>
+                  <select id="log-filter-account" class="filter-select" aria-label="Lọc nhật ký theo tài khoản">
+                    <option value="">Tất cả nick</option>
+                  </select>
+                </div>
+              </div>
+              <div class="log-feed" id="log-list"></div>
+            </div>
+          </section>
+
+          <!-- TAB 2: TÀI KHOẢN -->
+          <section class="tab-panel" id="tab-accounts">
+            <header class="page-head">
+              <div>
+                <h1>Bước 1: Tài khoản Facebook</h1>
+                <p class="page-sub">Thêm nick và đăng nhập 1 lần. Chạy nhiều nick: Nick 1 dùng mạng nhà, từ Nick 2 gắn Proxy tĩnh VN.</p>
+              </div>
+            </header>
+
+            <div class="card card-accent">
+              <form id="form-add-account" class="inline-form">
+                <input type="text" id="acc-name-input" placeholder="Đặt tên nick dễ nhớ (ví dụ: Quang Đức, Nick Phụ 2)" required />
+                <input type="text" id="acc-proxy-input" placeholder="Proxy (để trống nếu dùng IP mạng nhà)" autocomplete="off" />
+                <button type="submit" class="btn btn-primary">+ Thêm nick</button>
+              </form>
+              <p class="help-text" style="margin-top:8px;">Mẹo: Nick đầu tiên cứ để trống ô Proxy. Nếu có Proxy riêng, dán dạng <code>ip:port:user:pass</code> hoặc <code>socks5://user:pass@ip:port</code>.</p>
+            </div>
+
+            <div class="cards-grid accounts-grid" id="accounts-list"></div>
+          </section>
+
+          <!-- TAB 3: NHÓM TỪNG NICK -->
+          <section class="tab-panel" id="tab-groups">
+            <header class="page-head">
+              <div>
+                <h1>Bước 2: Nhóm của từng nick</h1>
+                <p class="page-sub">Chọn nick ở bên dưới để quét và bật/tắt nhóm riêng — nick nào chỉ đăng đúng nhóm của nick đó</p>
               </div>
               <div class="actions-row">
-                <select id="scan-group-account" class="compact-hidden-select" aria-label="Tài khoản quét nhóm"></select>
-                <button type="button" class="btn btn-primary" id="btn-scan-groups">
-                  <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                  Quét nhóm của nick này
+                <button type="button" class="btn btn-outline" id="btn-scan-all-groups">
+                  <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                  Quét song song tất cả nick
+                </button>
+                <button type="button" class="btn btn-primary" id="btn-post-account-now">
+                  <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                  Đăng bài cho nick này
                 </button>
               </div>
-            </div>
+            </header>
 
-            <div id="scanned-groups-panel" class="scanned-panel hidden">
-              <div class="scanned-toolbar">
-                <input type="text" id="scanned-groups-search" placeholder="Tìm nhanh theo tên nhóm..." style="max-width:300px;" />
+            <div class="acc-tabs-bar" id="groups-account-tabs" role="tablist" aria-label="Chọn tài khoản quản lý nhóm"></div>
+            <div class="isolation-strip hidden" id="groups-active-banner"></div>
+
+            <!-- Compact Scan Bar -->
+            <div class="card">
+              <div class="scan-bar-row">
+                <div class="section-head">
+                  <div class="section-icon icon-blue">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  </div>
+                  <div>
+                    <h2 id="scan-card-title">Quét nhóm đã tham gia</h2>
+                    <p class="muted" id="scan-groups-status">Bấm nút bên phải để tool tự lấy danh sách nhóm từ Facebook</p>
+                  </div>
+                </div>
                 <div class="actions-row">
-                  <button type="button" class="btn btn-outline btn-sm" id="btn-scan-select-all">Chọn tất cả chưa thêm</button>
-                  <button type="button" class="btn btn-outline btn-sm" id="btn-scan-clear-all">Bỏ chọn</button>
-                  <button type="button" class="btn btn-ok btn-sm" id="btn-scan-import">Thêm (0) nhóm đã tick</button>
+                  <select id="scan-group-account" class="compact-hidden-select" aria-label="Tài khoản quét nhóm"></select>
+                  <button type="button" class="btn btn-outline hidden" id="btn-open-scan-modal">Mở danh sách vừa quét</button>
+                  <button type="button" class="btn btn-primary" id="btn-scan-groups">
+                    <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    Quét nhóm của nick này
+                  </button>
                 </div>
               </div>
-              <div id="scanned-groups-list" class="scanned-list"></div>
             </div>
-          </div>
 
-          <details class="card details-card">
-            <summary class="details-summary">
-              <span>+ Dán danh sách link nhóm thủ công (nếu không muốn quét tự động)</span>
-              <span class="details-chevron" aria-hidden="true">▾</span>
-            </summary>
-            <form id="form-bulk-groups" class="stack-form" style="margin-top:14px;">
-              <div class="field" style="max-width:340px;">
-                <label>Gán cho tài khoản</label>
-                <select id="bulk-group-account" required></select>
+            <details class="card details-card">
+              <summary class="details-summary">
+                <span>+ Dán danh sách link nhóm thủ công</span>
+                <span class="details-chevron" aria-hidden="true">▾</span>
+              </summary>
+              <form id="form-bulk-groups" class="stack-form" style="margin-top:14px;">
+                <div class="field" style="max-width:340px;">
+                  <label>Gán cho tài khoản</label>
+                  <select id="bulk-group-account" required></select>
+                </div>
+                <div class="field">
+                  <label>Link các nhóm (mỗi dòng 1 link)</label>
+                  <textarea id="bulk-group-urls" rows="3" placeholder="https://www.facebook.com/groups/tennhom1&#10;https://www.facebook.com/groups/tennhom2"></textarea>
+                </div>
+                <div>
+                  <button type="submit" class="btn btn-outline">+ Thêm các nhóm đã dán</button>
+                </div>
+              </form>
+            </details>
+
+            <!-- Managed Groups Table with Batch Actions -->
+            <div class="card table-card">
+              <div class="table-toolbar">
+                <div class="table-toolbar-left">
+                  <select id="groups-filter-account" class="filter-select compact-hidden-select" aria-label="Lọc nhóm theo tài khoản">
+                    <option value="">Tất cả tài khoản</option>
+                  </select>
+                  <input type="search" id="groups-search-input" class="toolbar-search" placeholder="Tìm nhanh tên nhóm đang quản lý..." aria-label="Tìm nhóm đang quản lý" />
+                  <span id="groups-count-hint" class="muted"></span>
+                </div>
+                <div id="groups-dup-hint" class="dup-hint hidden"></div>
               </div>
-              <div class="field">
-                <label>Link các nhóm (mỗi dòng 1 link)</label>
-                <textarea id="bulk-group-urls" rows="3" placeholder="https://www.facebook.com/groups/tennhom1&#10;https://www.facebook.com/groups/tennhom2"></textarea>
+
+              <div class="batch-bar hidden" id="groups-batch-bar">
+                <strong id="groups-batch-count">Đã chọn 0 nhóm</strong>
+                <div class="actions-row">
+                  <button type="button" class="btn btn-ok btn-sm" id="btn-batch-enable">Bật đã chọn</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="btn-batch-disable">Tắt đã chọn</button>
+                  <button type="button" class="btn btn-soft-danger btn-sm" id="btn-batch-delete">Xóa đã chọn</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="btn-batch-clear">Bỏ chọn</button>
+                </div>
               </div>
+
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width:42px;">
+                      <input type="checkbox" id="groups-select-all" class="tbl-checkbox" aria-label="Chọn tất cả nhóm đang hiển thị" />
+                    </th>
+                    <th>Tên nhóm Facebook</th>
+                    <th>Nick phụ trách</th>
+                    <th>Đăng gần nhất</th>
+                    <th>Bật / Tắt</th>
+                    <th style="width:76px;">Xóa</th>
+                  </tr>
+                </thead>
+                <tbody id="groups-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- TAB 4: MẪU NỘI DUNG -->
+          <section class="tab-panel" id="tab-templates">
+            <header class="page-head">
               <div>
-                <button type="submit" class="btn btn-outline">+ Thêm các nhóm đã dán</button>
+                <h1>Bước 3: Mẫu chữ &amp; ảnh</h1>
+                <p class="page-sub">Quản lý nội dung đăng bài, câu trả lời khách và câu bình luận lại bài cũ</p>
               </div>
-            </form>
-          </details>
-
-          <div class="card table-card">
-            <div class="table-toolbar">
-              <div class="table-toolbar-left">
-                <select id="groups-filter-account" class="filter-select compact-hidden-select" aria-label="Lọc nhóm theo tài khoản">
-                  <option value="">Tất cả tài khoản</option>
-                </select>
-                <input type="search" id="groups-search-input" class="toolbar-search" placeholder="Tìm nhanh nhóm đang quản lý..." aria-label="Tìm nhóm đang quản lý" />
-                <span id="groups-count-hint" class="muted"></span>
-              </div>
-              <div id="groups-dup-hint" class="dup-hint hidden"></div>
-            </div>
-            <table class="table">
-              <thead>
-                <tr>
-                  <th>Nhóm Facebook</th>
-                  <th>Nick phụ trách</th>
-                  <th>Đăng gần nhất</th>
-                  <th>Trạng thái</th>
-                  <th>Thao tác</th>
-                </tr>
-              </thead>
-              <tbody id="groups-tbody"></tbody>
-            </table>
-          </div>
-        </section>
-
-        <!-- TAB 4: MẪU NỘI DUNG -->
-        <section class="tab-panel" id="tab-templates">
-          <header class="page-head">
-            <div>
-              <h1>Bước 3: Mẫu chữ &amp; ảnh</h1>
-              <p class="page-sub">Chọn loại mẫu bạn muốn tạo, viết nội dung hoặc kéo thả ảnh rồi bấm Lưu</p>
-            </div>
-          </header>
-
-          <div class="card composer-card">
-            <form id="form-add-template" class="stack-form">
-              <!-- Visual 3-card type picker synced with #tpl-type -->
-              <div class="field">
-                <label>Bạn đang tạo mẫu cho việc gì?</label>
-                <div class="type-cards" id="tpl-type-cards" role="radiogroup" aria-label="Chọn loại mẫu nội dung">
-                  <button type="button" class="type-card active" data-value="post">
-                    <span class="type-card-icon">📝</span>
-                    <div>
-                      <strong>Mẫu bài đăng mới</strong>
-                      <span>Đăng lên các nhóm hằng ngày (chữ &amp; nhiều ảnh)</span>
-                    </div>
-                  </button>
-                  <button type="button" class="type-card" data-value="reply">
-                    <span class="type-card-icon">💬</span>
-                    <div>
-                      <strong>Mẫu trả lời khách</strong>
-                      <span>Trả lời ngay khi khách bình luận bài của bạn (SĐT / ảnh)</span>
-                    </div>
-                  </button>
-                  <button type="button" class="type-card" data-value="bump">
-                    <span class="type-card-icon">🔼</span>
-                    <div>
-                      <strong>Mẫu bình luận lại bài cũ</strong>
-                      <span>Kéo bài viết cũ của bạn nổi lại lên đầu nhóm</span>
-                    </div>
-                  </button>
-                </div>
-                <select id="tpl-type" class="hidden" aria-hidden="true">
-                  <option value="post">Mẫu bài đăng (chữ / ảnh)</option>
-                  <option value="reply">Mẫu trả lời khách (SĐT / ảnh)</option>
-                  <option value="bump">Mẫu bình luận lại bài viết (chữ / ảnh)</option>
-                </select>
-              </div>
-
-              <div class="field">
-                <div class="label-row">
-                  <label for="tpl-text">Nội dung chữ <span class="muted" style="font-weight:400;">(có thể để trống nếu chỉ gửi ảnh)</span></label>
-                  <div class="spintax-chips" id="spintax-chips">
-                    <button type="button" class="mini-chip" data-insert="{Chào|Xin chào|Dạ chào}">+ Chào hỏi</button>
-                    <button type="button" class="mini-chip" data-insert="{anh/chị|bạn}">+ Xưng hô</button>
-                    <button type="button" class="mini-chip" data-insert="{liên hệ|gọi ngay|nhắn Zalo}">+ Gọi ngay</button>
-                    <button type="button" class="mini-chip" data-insert="{ạ|nhé|nha}">+ Cuối câu</button>
-                  </div>
-                </div>
-                <textarea id="tpl-text" rows="4" placeholder="Ví dụ: {Chào|Xin chào} cả nhà! Bên em đang có xe ghép giá tốt, {liên hệ|gọi ngay} SĐT 0909... {ạ|nhé}!"></textarea>
-                <span class="help-text" id="tpl-context-hint">Mẹo: Dùng <code>{A|B}</code> để mỗi lần đăng tool tự chọn ngẫu nhiên 1 từ giúp bài tự nhiên hơn.</span>
-              </div>
-
-              <div class="field">
-                <label>Ảnh đính kèm (tùy chọn)</label>
-                <input type="file" id="tpl-images-input" accept="image/*" multiple class="hidden" />
-                <div class="dropzone" id="tpl-dropzone">
-                  <div class="dropzone-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-                  </div>
-                  <div class="dropzone-body">
-                    <div class="dropzone-title">Kéo thả ảnh vào đây hoặc bấm nút chọn ảnh</div>
-                    <div class="help-text">Bài đăng hỗ trợ nhiều ảnh; trả lời / bình luận lại tự xoay vòng 1 ảnh mỗi lượt</div>
-                  </div>
-                  <button type="button" class="btn btn-outline btn-sm" id="btn-pick-tpl-images">+ Chọn ảnh</button>
-                </div>
-                <div id="tpl-draft-thumbs" class="thumb-grid"></div>
-              </div>
-
               <div class="actions-row">
-                <button type="submit" class="btn btn-primary">Lưu mẫu này</button>
-                <button type="button" class="btn btn-outline" id="btn-preview-spintax">Xem thử chữ trộn</button>
+                <button type="button" class="btn btn-primary" id="btn-open-tpl-modal">+ Thêm mẫu mới</button>
               </div>
-              <div id="spintax-preview" class="preview-box hidden"></div>
-            </form>
-          </div>
+            </header>
 
-          <div class="section-filter-bar">
-            <div class="pill-tabs" id="tpl-filter-tabs" role="tablist" aria-label="Lọc loại mẫu nội dung">
-              <button type="button" class="pill-tab active" data-type="all">Tất cả <span class="tab-badge" id="tpl-badge-all">0</span></button>
-              <button type="button" class="pill-tab" data-type="post">Bài đăng <span class="tab-badge" id="tpl-badge-post">0</span></button>
-              <button type="button" class="pill-tab" data-type="reply">Trả lời khách <span class="tab-badge" id="tpl-badge-reply">0</span></button>
-              <button type="button" class="pill-tab" data-type="bump">Bình luận lại <span class="tab-badge" id="tpl-badge-bump">0</span></button>
-            </div>
-          </div>
-
-          <input type="file" id="tpl-existing-image-input" accept="image/*" multiple class="hidden" />
-          <div id="templates-sections" class="stack-gap"></div>
-        </section>
-
-        <!-- TAB 5: BÀI ĐÃ ĐĂNG -->
-        <section class="tab-panel" id="tab-posts">
-          <header class="page-head">
-            <div>
-              <h1>Bài viết đang theo dõi</h1>
-              <p class="page-sub">Tự động cập nhật khi đăng xong hoặc khi quản trị viên duyệt bài</p>
-            </div>
-          </header>
-
-          <details class="card details-card">
-            <summary class="details-summary">
-              <span>+ Thêm tay link bài viết bạn đã tự đăng trước đó</span>
-              <span class="details-chevron" aria-hidden="true">▾</span>
-            </summary>
-            <form id="form-add-post" class="inline-form" style="margin-top:14px;">
-              <select id="manual-post-account" required style="max-width:220px;"></select>
-              <input type="url" id="manual-post-url" placeholder="Dán link bài viết Facebook..." required />
-              <input type="text" id="manual-post-snippet" placeholder="Ghi chú ngắn (tùy chọn)" style="max-width:240px;" />
-              <button type="submit" class="btn btn-primary">Theo dõi bài này</button>
-            </form>
-          </details>
-
-          <div class="card table-card">
-            <div class="table-toolbar">
-              <div class="table-toolbar-left">
-                <select id="posts-filter-account" class="filter-select" aria-label="Lọc bài viết theo tài khoản">
-                  <option value="">Tất cả tài khoản</option>
-                </select>
-                <span id="posts-count-hint" class="muted"></span>
-              </div>
-              <div class="pill-tabs" id="posts-status-tabs" role="tablist" aria-label="Lọc trạng thái bài viết">
-                <button type="button" class="pill-tab active" data-status="">Tất cả</button>
-                <button type="button" class="pill-tab" data-status="TRACKED">Đang theo dõi</button>
-                <button type="button" class="pill-tab" data-status="PENDING_APPROVAL">Chờ duyệt</button>
-                <button type="button" class="pill-tab" data-status="STOPPED">Ngừng</button>
-              </div>
-            </div>
-            <table class="table">
-              <thead>
-                <tr>
-                  <th>Nhóm &amp; Nội dung</th>
-                  <th>Tài khoản</th>
-                  <th>Trạng thái</th>
-                  <th>Trả lời</th>
-                  <th>Bình luận lại</th>
-                  <th>Tự bình luận lại</th>
-                  <th>Thao tác</th>
-                </tr>
-              </thead>
-              <tbody id="posts-tbody"></tbody>
-            </table>
-          </div>
-        </section>
-
-        <!-- TAB 6: CÀI ĐẶT (Tách gọn Cơ bản / Nâng cao) -->
-        <section class="tab-panel" id="tab-settings">
-          <header class="page-head">
-            <div>
-              <h1>Lịch chạy &amp; Cài đặt</h1>
-              <p class="page-sub">Chọn nhanh chế độ bên dưới hoặc đặt khung giờ bạn muốn, rồi bấm Lưu cài đặt</p>
-            </div>
-            <div class="pill-tabs" id="settings-mode-tabs" role="tablist" aria-label="Chế độ xem cài đặt">
-              <button type="button" class="pill-tab active" data-mode="basic">✨ Cơ bản (Dễ dùng)</button>
-              <button type="button" class="pill-tab" data-mode="advanced">⚙️ Nâng cao</button>
-            </div>
-          </header>
-
-          <!-- Big Clear Visual Mode Presets with Hover Tooltips -->
-          <div class="preset-cards-grid">
-            <div class="preset-wrap">
-              <button type="button" class="preset-card-btn" id="preset-safe" aria-describedby="tip-preset-safe">
-                <div class="preset-card-top">
-                  <strong>🛡️ An toàn cao</strong>
-                  <span class="badge badge-ready">Chống quét tốt nhất</span>
-                </div>
-                <span class="preset-card-sub">Đăng 2 lượt/ngày, nghỉ chậm 2–4 phút. Hợp nick mới &amp; nick chính.</span>
-              </button>
-              <div class="preset-tooltip" id="tip-preset-safe" role="tooltip">
-                <div class="preset-tip-head">
-                  <strong>🛡️ An toàn cao</strong>
-                  <span class="badge badge-ready">Chống quét tối đa</span>
-                </div>
-                <p class="preset-tip-desc">Nhịp đăng chậm và giãn cách rộng như người thật. Phù hợp nick mới hoặc nick chính giá trị cao.</p>
-                <ul class="preset-tip-list">
-                  <li><span>Khung giờ đăng</span><b>2 lần/ngày (08:30, 19:30)</b></li>
-                  <li><span>Lệch giờ ngẫu nhiên</span><b>±12 phút</b></li>
-                  <li><span>Nghỉ giữa 2 nhóm</span><b>120 – 260 giây</b></li>
-                  <li><span>Nghỉ giữa 2 bình luận</span><b>20 – 50 giây</b></li>
-                  <li><span>Lệch pha giữa các nick</span><b>45 – 120 giây</b></li>
-                  <li><span>Giới hạn đăng/ngày</span><b>30 bài/nick • Khóa IP</b></li>
-                </ul>
+            <div class="section-filter-bar">
+              <div class="pill-tabs" id="tpl-filter-tabs" role="tablist" aria-label="Lọc loại mẫu nội dung">
+                <button type="button" class="pill-tab active" data-type="all">Tất cả <span class="tab-badge" id="tpl-badge-all">0</span></button>
+                <button type="button" class="pill-tab" data-type="post">📝 Bài đăng <span class="tab-badge" id="tpl-badge-post">0</span></button>
+                <button type="button" class="pill-tab" data-type="reply">💬 Trả lời khách <span class="tab-badge" id="tpl-badge-reply">0</span></button>
+                <button type="button" class="pill-tab" data-type="bump">🔼 Bình luận lại <span class="tab-badge" id="tpl-badge-bump">0</span></button>
               </div>
             </div>
 
-            <div class="preset-wrap">
-              <button type="button" class="preset-card-btn" id="preset-balanced" aria-describedby="tip-preset-balanced">
-                <div class="preset-card-top">
-                  <strong>⚖️ Cân bằng</strong>
-                  <span class="badge badge-running">Khuyên dùng</span>
-                </div>
-                <span class="preset-card-sub">Đăng 3 lượt/ngày, cân bằng tốc độ &amp; độ an toàn. Hợp chạy hằng ngày.</span>
-              </button>
-              <div class="preset-tooltip" id="tip-preset-balanced" role="tooltip">
-                <div class="preset-tip-head">
-                  <strong>⚖️ Cân bằng</strong>
-                  <span class="badge badge-running">Khuyên dùng</span>
-                </div>
-                <p class="preset-tip-desc">Cân đối giữa tần suất phủ bài và độ an toàn. Phù hợp chạy hằng ngày 1–3 nick trên 10–15 nhóm.</p>
-                <ul class="preset-tip-list">
-                  <li><span>Khung giờ đăng</span><b>3 lần/ngày (08:30, 14:00, 19:30)</b></li>
-                  <li><span>Lệch giờ ngẫu nhiên</span><b>±10 phút</b></li>
-                  <li><span>Nghỉ giữa 2 nhóm</span><b>90 – 240 giây</b></li>
-                  <li><span>Nghỉ giữa 2 bình luận</span><b>15 – 45 giây</b></li>
-                  <li><span>Lệch pha giữa các nick</span><b>30 – 90 giây</b></li>
-                  <li><span>Giới hạn đăng/ngày</span><b>45 bài/nick • Khóa IP</b></li>
-                </ul>
+            <input type="file" id="tpl-existing-image-input" accept="image/*" multiple class="hidden" />
+            <div id="templates-sections" class="stack-gap"></div>
+          </section>
+
+          <!-- TAB 5: BÀI ĐÃ ĐĂNG -->
+          <section class="tab-panel" id="tab-posts">
+            <header class="page-head">
+              <div>
+                <h1>Bài viết đang theo dõi</h1>
+                <p class="page-sub">Tự động cập nhật khi đăng xong hoặc khi quản trị viên duyệt bài</p>
               </div>
+            </header>
+
+            <details class="card details-card">
+              <summary class="details-summary">
+                <span>+ Thêm tay link bài viết bạn đã tự đăng trước đó</span>
+                <span class="details-chevron" aria-hidden="true">▾</span>
+              </summary>
+              <form id="form-add-post" class="inline-form" style="margin-top:14px;">
+                <select id="manual-post-account" required style="max-width:220px;"></select>
+                <input type="url" id="manual-post-url" placeholder="Dán link bài viết Facebook..." required />
+                <input type="text" id="manual-post-snippet" placeholder="Ghi chú ngắn (tùy chọn)" style="max-width:240px;" />
+                <button type="submit" class="btn btn-primary">Theo dõi bài này</button>
+              </form>
+            </details>
+
+            <div class="card table-card">
+              <div class="table-toolbar">
+                <div class="table-toolbar-left">
+                  <select id="posts-filter-account" class="filter-select" aria-label="Lọc bài viết theo tài khoản">
+                    <option value="">Tất cả tài khoản</option>
+                  </select>
+                  <span id="posts-count-hint" class="muted"></span>
+                </div>
+                <div class="pill-tabs" id="posts-status-tabs" role="tablist" aria-label="Lọc trạng thái bài viết">
+                  <button type="button" class="pill-tab active" data-status="">Tất cả</button>
+                  <button type="button" class="pill-tab" data-status="TRACKED">Đang theo dõi</button>
+                  <button type="button" class="pill-tab" data-status="PENDING_APPROVAL">Chờ duyệt</button>
+                  <button type="button" class="pill-tab" data-status="STOPPED">Ngừng</button>
+                </div>
+              </div>
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Nhóm &amp; Nội dung</th>
+                    <th>Nick</th>
+                    <th>Trạng thái</th>
+                    <th>Trả lời</th>
+                    <th>Kéo bài</th>
+                    <th>Tự kéo bài</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="posts-tbody"></tbody>
+              </table>
             </div>
+          </section>
 
-            <div class="preset-wrap">
-              <button type="button" class="preset-card-btn" id="preset-fast" aria-describedby="tip-preset-fast">
-                <div class="preset-card-top">
-                  <strong>⚡ Chạy thử nhanh</strong>
-                  <span class="badge badge-warn">Chỉ để test</span>
-                </div>
-                <span class="preset-card-sub">Rút ngắn thời gian chờ để kiểm tra tool chạy. Khi chạy thật nên đổi lại.</span>
-              </button>
-              <div class="preset-tooltip" id="tip-preset-fast" role="tooltip">
-                <div class="preset-tip-head">
-                  <strong>⚡ Chạy thử nhanh</strong>
-                  <span class="badge badge-warn">Chỉ để test</span>
-                </div>
-                <p class="preset-tip-desc">Rút ngắn thời gian chờ để kiểm tra tool chạy nhanh. Khi chạy thật nên đổi lại <b>An toàn cao</b> hoặc <b>Cân bằng</b>.</p>
-                <ul class="preset-tip-list">
-                  <li><span>Lệch giờ ngẫu nhiên</span><b>±2 phút</b></li>
-                  <li><span>Nghỉ giữa 2 nhóm</span><b>30 – 60 giây</b></li>
-                  <li><span>Nghỉ giữa 2 bình luận</span><b>10 – 20 giây</b></li>
-                  <li><span>Lệch pha giữa các nick</span><b>5 – 15 giây</b></li>
-                </ul>
+          <!-- TAB 6: CÀI ĐẶT -->
+          <section class="tab-panel" id="tab-settings">
+            <header class="page-head">
+              <div>
+                <h1>Lịch chạy &amp; Cài đặt</h1>
+                <p class="page-sub">Chọn nhanh chế độ mẫu bên dưới hoặc đặt khung giờ 24h rồi bấm Lưu cài đặt</p>
               </div>
-            </div>
-          </div>
-
-          <form id="form-settings" class="settings-layout">
-            <!-- BASIC CARD 1: Lịch đăng bài -->
-            <div class="card settings-card settings-basic">
-              <div class="section-head">
-                <div class="section-icon icon-blue">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                </div>
-                <div>
-                  <h2>1. Khung giờ tự động đăng bài hằng ngày</h2>
-                  <p class="muted">Tool sẽ tự đăng bài vào đúng các khung giờ bạn thêm ở đây</p>
-                </div>
+              <div class="pill-tabs" id="settings-mode-tabs" role="tablist" aria-label="Chế độ xem cài đặt">
+                <button type="button" class="pill-tab active" data-mode="basic">✨ Cơ bản (Dễ dùng)</button>
+                <button type="button" class="pill-tab" data-mode="advanced">⚙️ Nâng cao</button>
               </div>
+            </header>
 
-              <div class="field">
-                <div class="slot-editor">
-                  <div class="slot-chips" id="slot-chips"></div>
-                  <div class="slot-add-row">
-                    <input type="time" id="slot-new-time" value="12:00" />
-                    <button type="button" class="btn btn-outline btn-sm" id="btn-add-slot">+ Thêm giờ đăng</button>
+            <div class="preset-cards-grid">
+              <div class="preset-wrap">
+                <button type="button" class="preset-card-btn" id="preset-safe" aria-describedby="tip-preset-safe">
+                  <div class="preset-card-top">
+                    <strong>🛡️ An toàn cao</strong>
+                    <span class="badge badge-ready">Chống quét tốt nhất</span>
                   </div>
+                  <span class="preset-card-sub">Đăng 2 lượt/ngày, nghỉ chậm 2–4 phút. Hợp nick mới &amp; nick chính.</span>
+                </button>
+                <div class="preset-tooltip" id="tip-preset-safe" role="tooltip">
+                  <div class="preset-tip-head">
+                    <strong>🛡️ An toàn cao</strong>
+                    <span class="badge badge-ready">Chống quét tối đa</span>
+                  </div>
+                  <p class="preset-tip-desc">Nhịp đăng chậm và giãn cách rộng như người thật. Phù hợp nick mới hoặc nick chính giá trị cao.</p>
+                  <ul class="preset-tip-list">
+                    <li><span>Khung giờ đăng</span><b>2 lần/ngày (08:30, 19:30)</b></li>
+                    <li><span>Lệch giờ ngẫu nhiên</span><b>±12 phút</b></li>
+                    <li><span>Nghỉ giữa 2 nhóm</span><b>120 – 260 giây</b></li>
+                    <li><span>Nghỉ giữa 2 bình luận</span><b>20 – 50 giây</b></li>
+                    <li><span>Lệch pha giữa các nick</span><b>45 – 120 giây</b></li>
+                    <li><span>Giới hạn đăng/ngày</span><b>30 bài/nick • Khóa IP</b></li>
+                  </ul>
                 </div>
-                <input type="hidden" id="set-slots" />
               </div>
 
-              <div class="grid-3 settings-advanced-only hidden">
-                <div class="field">
-                  <label for="set-active-start">Bắt đầu hoạt động</label>
-                  <input type="time" id="set-active-start" />
-                  <span class="help-text">Tool chỉ chạy từ giờ này</span>
-                </div>
-                <div class="field">
-                  <label for="set-active-end">Kết thúc hoạt động</label>
-                  <input type="time" id="set-active-end" />
-                  <span class="help-text">Tự nghỉ sau giờ này</span>
-                </div>
-                <div class="field">
-                  <label for="set-jitter">Lệch giờ ngẫu nhiên</label>
-                  <div class="input-unit">
-                    <input type="number" id="set-jitter" min="0" max="60" />
-                    <span>± phút</span>
+              <div class="preset-wrap">
+                <button type="button" class="preset-card-btn" id="preset-balanced" aria-describedby="tip-preset-balanced">
+                  <div class="preset-card-top">
+                    <strong>⚖️ Cân bằng</strong>
+                    <span class="badge badge-running">Khuyên dùng</span>
                   </div>
-                  <span class="help-text">Tránh đăng đúng y 1 giây mỗi ngày</span>
+                  <span class="preset-card-sub">Đăng 3 lượt/ngày, cân bằng tốc độ &amp; độ an toàn. Hợp chạy hằng ngày.</span>
+                </button>
+                <div class="preset-tooltip" id="tip-preset-balanced" role="tooltip">
+                  <div class="preset-tip-head">
+                    <strong>⚖️ Cân bằng</strong>
+                    <span class="badge badge-running">Khuyên dùng</span>
+                  </div>
+                  <p class="preset-tip-desc">Cân đối giữa tần suất phủ bài và độ an toàn. Phù hợp chạy hằng ngày 1–3 nick trên 10–15 nhóm.</p>
+                  <ul class="preset-tip-list">
+                    <li><span>Khung giờ đăng</span><b>3 lần/ngày (08:30, 14:00, 19:30)</b></li>
+                    <li><span>Lệch giờ ngẫu nhiên</span><b>±10 phút</b></li>
+                    <li><span>Nghỉ giữa 2 nhóm</span><b>90 – 240 giây</b></li>
+                    <li><span>Nghỉ giữa 2 bình luận</span><b>15 – 45 giây</b></li>
+                    <li><span>Lệch pha giữa các nick</span><b>30 – 90 giây</b></li>
+                    <li><span>Giới hạn đăng/ngày</span><b>45 bài/nick • Khóa IP</b></li>
+                  </ul>
+                </div>
+              </div>
+
+              <div class="preset-wrap">
+                <button type="button" class="preset-card-btn" id="preset-fast" aria-describedby="tip-preset-fast">
+                  <div class="preset-card-top">
+                    <strong>⚡ Chạy thử nhanh</strong>
+                    <span class="badge badge-warn">Chỉ để test</span>
+                  </div>
+                  <span class="preset-card-sub">Rút ngắn thời gian chờ để kiểm tra tool chạy. Khi chạy thật nên đổi lại.</span>
+                </button>
+                <div class="preset-tooltip" id="tip-preset-fast" role="tooltip">
+                  <div class="preset-tip-head">
+                    <strong>⚡ Chạy thử nhanh</strong>
+                    <span class="badge badge-warn">Chỉ để test</span>
+                  </div>
+                  <p class="preset-tip-desc">Rút ngắn thời gian chờ để kiểm tra tool chạy nhanh. Khi chạy thật nên đổi lại <b>An toàn cao</b> hoặc <b>Cân bằng</b>.</p>
+                  <ul class="preset-tip-list">
+                    <li><span>Lệch giờ ngẫu nhiên</span><b>±2 phút</b></li>
+                    <li><span>Nghỉ giữa 2 nhóm</span><b>30 – 60 giây</b></li>
+                    <li><span>Nghỉ giữa 2 bình luận</span><b>10 – 20 giây</b></li>
+                    <li><span>Lệch pha giữa các nick</span><b>5 – 15 giây</b></li>
+                  </ul>
                 </div>
               </div>
             </div>
 
-            <!-- BASIC CARD 2: Trả lời khách hàng (Luôn tự động) -->
-            <div class="card settings-card settings-basic">
-              <div class="section-head">
-                <div class="section-icon icon-green">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-                </div>
-                <div>
-                  <h2>2. Trả lời bình luận khách hàng (Luôn tự động)</h2>
-                  <p class="muted">Khách vừa bình luận vào bài của bạn là tự động trả lời ngay, không theo khung giờ</p>
-                </div>
-              </div>
-
-              <div class="toggle-card">
-                <div class="toggle-row">
+            <form id="form-settings" class="settings-layout">
+              <!-- Card 1: Lịch đăng bài (24h Picker + Quick Chips) -->
+              <div class="card settings-card settings-basic">
+                <div class="section-head">
+                  <div class="section-icon icon-blue">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                  </div>
                   <div>
-                    <strong>Bật trả lời Real-time (Khuyên bật)</strong>
-                    <p class="muted">Giữ mở sẵn trang Thông báo trên Chrome — khách bình luận là phản hồi sau ~5–10 giây.</p>
-                  </div>
-                  <label class="switch">
-                    <input type="checkbox" id="set-realtime" />
-                    <span class="slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="field settings-advanced-only hidden" style="max-width:440px;">
-                <label for="set-scan-interval">Chu kỳ quét dự phòng (khi tắt Real-time)</label>
-                <div class="input-unit">
-                  <input type="number" id="set-scan-interval" min="1" max="60" />
-                  <span>phút / lần</span>
-                </div>
-                <span class="help-text">Khi tắt Real-time ở trên, tool sẽ quét thông báo định kỳ (1–60 phút/lần)</span>
-              </div>
-            </div>
-
-            <!-- BASIC CARD 3: Bình luận lại bài viết cũ (Cho nổi bài) -->
-            <div class="card settings-card settings-basic">
-              <div class="section-head">
-                <div class="section-icon icon-violet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
-                </div>
-                <div>
-                  <h2>3. Khung giờ tự bình luận lại bài cũ (Cho nổi bài)</h2>
-                  <p class="muted">Chỉ áp dụng kéo bài viết cũ của chính bạn nổi lên đầu nhóm</p>
-                </div>
-              </div>
-
-              <div class="field">
-                <div class="slot-editor">
-                  <div class="slot-chips" id="bump-slot-chips"></div>
-                  <div class="slot-add-row">
-                    <input type="time" id="bump-slot-new-time" value="11:30" />
-                    <button type="button" class="btn btn-outline btn-sm" id="btn-add-bump-slot">+ Thêm giờ kéo bài</button>
+                    <h2>1. Khung giờ tự động đăng bài hằng ngày (giờ 24h)</h2>
+                    <p class="muted">Bấm chọn nhanh mốc giờ bên dưới hoặc tự chọn giờ:phút (00:00 – 23:59)</p>
                   </div>
                 </div>
-                <input type="hidden" id="set-bump-slots" />
-                <span class="help-text">Đặt giờ cố định mỗi ngày (ví dụ <code>11:30</code>, <code>16:30</code>). Nếu để trống, tool tự kiểm tra mỗi 60 phút.</span>
-              </div>
 
-              <div class="grid-3 settings-advanced-only hidden">
                 <div class="field">
-                  <label for="set-bump-window">Phạm vi bài cũ được bình luận lại</label>
-                  <div class="input-unit">
-                    <input type="number" id="set-bump-window" min="1" max="168" />
-                    <span>giờ gần nhất</span>
+                  <div class="slot-editor">
+                    <div class="slot-chips" id="slot-chips"></div>
+                    <div class="quick-times-row" data-target="post">
+                      <span class="muted">Thêm nhanh:</span>
+                      <button type="button" class="mini-chip" data-quick-slot="07:30">+ 07:30</button>
+                      <button type="button" class="mini-chip" data-quick-slot="08:30">+ 08:30</button>
+                      <button type="button" class="mini-chip" data-quick-slot="11:30">+ 11:30</button>
+                      <button type="button" class="mini-chip" data-quick-slot="14:00">+ 14:00</button>
+                      <button type="button" class="mini-chip" data-quick-slot="19:30">+ 19:30</button>
+                      <button type="button" class="mini-chip" data-quick-slot="21:00">+ 21:00</button>
+                    </div>
+                    <div class="slot-add-row">
+                      <div class="time-24-picker">
+                        <select id="slot-hour-24" aria-label="Giờ đăng bài"></select>
+                        <span>:</span>
+                        <select id="slot-min-24" aria-label="Phút đăng bài"></select>
+                      </div>
+                      <input type="hidden" id="slot-new-time" value="12:00" />
+                      <button type="button" class="btn btn-outline btn-sm" id="btn-add-slot">+ Thêm giờ đăng</button>
+                    </div>
                   </div>
-                  <span class="help-text">24 giờ = chỉ kéo các bài đăng trong 1 ngày gần nhất</span>
+                  <input type="hidden" id="set-slots" />
                 </div>
-                <div class="field">
-                  <label for="set-bump-idle">Chờ im ắng tối thiểu trước khi bình luận lại</label>
-                  <div class="input-unit">
-                    <input type="number" id="set-bump-idle" min="1" max="72" />
-                    <span>giờ</span>
-                  </div>
-                  <span class="help-text">Tránh bài vừa đăng hoặc vừa có khách hỏi đã tự kéo</span>
-                </div>
-                <div class="field">
-                  <label for="set-max-bumps-post">Số lần bình luận lại tối đa mỗi bài</label>
-                  <div class="input-unit">
-                    <input type="number" id="set-max-bumps-post" min="1" max="10" />
-                    <span>lần / bài</span>
-                  </div>
-                  <span class="help-text">Mặc định 1 lần / bài để tránh spam nhóm</span>
-                </div>
-              </div>
-            </div>
 
-            <!-- BASIC + ADVANCED CARD 4: Hạn mức & An toàn -->
-            <div class="card settings-card settings-basic">
-              <div class="section-head">
-                <div class="section-icon icon-amber">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                </div>
-                <div>
-                  <h2>4. Hạn mức hằng ngày &amp; Quy tắc an toàn</h2>
-                  <p class="muted">Giới hạn tối đa mỗi nick mỗi ngày và tự bỏ qua nhóm bắt duyệt</p>
-                </div>
-              </div>
-
-              <div class="grid-3">
-                <div class="field">
-                  <label for="set-limit-posts">Hạn mức đăng bài</label>
-                  <div class="input-unit">
-                    <input type="number" id="set-limit-posts" min="1" max="1000" />
-                    <span>bài / ngày</span>
+                <div class="grid-3 settings-advanced-only hidden">
+                  <div class="field">
+                    <label for="set-active-start">Bắt đầu hoạt động</label>
+                    <input type="time" id="set-active-start" />
+                    <span class="help-text">Tool chỉ chạy từ giờ này</span>
                   </div>
-                  <span class="help-text">Tối đa 1000 bài/ngày/nick</span>
-                </div>
-                <div class="field">
-                  <label for="set-limit-replies">Hạn mức trả lời khách</label>
-                  <div class="input-unit">
-                    <input type="number" id="set-limit-replies" min="1" max="1000" />
-                    <span>lượt / ngày</span>
+                  <div class="field">
+                    <label for="set-active-end">Kết thúc hoạt động</label>
+                    <input type="time" id="set-active-end" />
+                    <span class="help-text">Tự nghỉ sau giờ này</span>
                   </div>
-                  <span class="help-text">Tối đa 1000 lượt/ngày/nick</span>
-                </div>
-                <div class="field">
-                  <label for="set-limit-bumps">Hạn mức bình luận lại bài viết</label>
-                  <div class="input-unit">
-                    <input type="number" id="set-limit-bumps" min="1" max="1000" />
-                    <span>lượt / ngày</span>
+                  <div class="field">
+                    <label for="set-jitter">Lệch giờ ngẫu nhiên</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-jitter" min="0" max="60" />
+                      <span>± phút</span>
+                    </div>
+                    <span class="help-text">Tránh đăng đúng y 1 giây mỗi ngày</span>
                   </div>
-                  <span class="help-text">Tối đa 1000 lượt/ngày/nick</span>
                 </div>
               </div>
 
-              <div class="toggle-card">
-                <div class="toggle-row">
+              <!-- Card 2: Trả lời khách hàng -->
+              <div class="card settings-card settings-basic">
+                <div class="section-head">
+                  <div class="section-icon icon-green">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                  </div>
                   <div>
-                    <strong>Tự động tắt nhóm bắt quản trị viên duyệt bài</strong>
-                    <p class="muted">Gặp nhóm bắt duyệt sẽ tự tắt luôn để hôm sau không đăng lại vào nhóm đó nữa.</p>
+                    <h2>2. Trả lời bình luận khách hàng (Luôn tự động)</h2>
+                    <p class="muted">Khách vừa bình luận vào bài của bạn là tự động trả lời ngay, không theo khung giờ</p>
                   </div>
-                  <label class="switch">
-                    <input type="checkbox" id="set-auto-disable-moderated" />
-                    <span class="slider"></span>
-                  </label>
-                </div>
-              </div>
-
-              <!-- Advanced timing & proxy safety options -->
-              <div class="settings-advanced-only hidden stack-gap">
-                <div class="divider"></div>
-                <div class="grid-2">
-                  <div class="field">
-                    <label>Thời gian nghỉ giữa 2 nhóm khi đăng</label>
-                    <div class="range-group">
-                      <div class="input-unit">
-                        <input type="number" id="set-post-min" min="10" />
-                        <span>giây</span>
-                      </div>
-                      <span class="range-sep">đến</span>
-                      <div class="input-unit">
-                        <input type="number" id="set-post-max" min="10" />
-                        <span>giây</span>
-                      </div>
-                    </div>
-                    <span class="help-text">Khuyên để 90–240 giây để giống người thật</span>
-                  </div>
-
-                  <div class="field">
-                    <label>Thời gian nghỉ giữa 2 bình luận / trả lời</label>
-                    <div class="range-group">
-                      <div class="input-unit">
-                        <input type="number" id="set-cmt-min" min="5" />
-                        <span>giây</span>
-                      </div>
-                      <span class="range-sep">đến</span>
-                      <div class="input-unit">
-                        <input type="number" id="set-cmt-max" min="5" />
-                        <span>giây</span>
-                      </div>
-                    </div>
-                    <span class="help-text">Giãn nhịp khi trả lời nhiều khách cùng lúc</span>
-                  </div>
-                </div>
-
-                <div class="field">
-                  <label>Lệch pha giữa các nick khi đăng / bình luận lại bài viết</label>
-                  <div class="range-group" style="max-width:440px;">
-                    <div class="input-unit">
-                      <input type="number" id="set-stagger-min" min="0" />
-                      <span>giây</span>
-                    </div>
-                    <span class="range-sep">đến</span>
-                    <div class="input-unit">
-                      <input type="number" id="set-stagger-max" min="0" />
-                      <span>giây</span>
-                    </div>
-                  </div>
-                  <span class="help-text">Tránh nhiều nick cùng đăng bài đúng một giây (mặc định 30–90 giây)</span>
                 </div>
 
                 <div class="toggle-card">
                   <div class="toggle-row">
                     <div>
-                      <strong>Khóa nghiêm ngặt chống trùng IP (Khuyên bật)</strong>
-                      <p class="muted">Chặn tối đa 1 nick dùng IP mạng nhà và chặn trùng Proxy/IP đầu ra giữa các nick.</p>
+                      <strong>Bật trả lời Real-time (Khuyên bật)</strong>
+                      <p class="muted">Giữ mở sẵn trang Thông báo trên Chrome — khách bình luận là phản hồi sau ~5–10 giây.</p>
                     </div>
                     <label class="switch">
-                      <input type="checkbox" id="set-strict-ip" />
+                      <input type="checkbox" id="set-realtime" />
                       <span class="slider"></span>
                     </label>
                   </div>
                 </div>
-              </div>
-            </div>
 
-            <!-- ADVANCED-ONLY CARD 5: Trình duyệt -->
-            <div class="card settings-card settings-advanced-only hidden">
-              <div class="toggle-row">
+                <div class="field settings-advanced-only hidden" style="max-width:440px;">
+                  <label for="set-scan-interval">Chu kỳ quét dự phòng (khi tắt Real-time)</label>
+                  <div class="input-unit">
+                    <input type="number" id="set-scan-interval" min="1" max="60" />
+                    <span>phút / lần</span>
+                  </div>
+                  <span class="help-text">Khi tắt Real-time ở trên, tool sẽ quét thông báo định kỳ (1–60 phút/lần)</span>
+                </div>
+              </div>
+
+              <!-- Card 3: Bình luận lại bài cũ -->
+              <div class="card settings-card settings-basic">
                 <div class="section-head">
-                  <div class="section-icon icon-slate">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                  <div class="section-icon icon-violet">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
                   </div>
                   <div>
-                    <h2>5. Chế độ chạy ẩn trình duyệt Chrome (Headless)</h2>
-                    <p class="muted">Khuyên <b>tắt</b> (hiện cửa sổ Chrome) để trình duyệt có hành vi tự nhiên và giảm nguy cơ bị Facebook quét.</p>
+                    <h2>3. Khung giờ tự bình luận lại bài cũ (Cho nổi bài)</h2>
+                    <p class="muted">Chỉ áp dụng kéo bài viết cũ của chính bạn nổi lên đầu nhóm (không ảnh hưởng trả lời khách)</p>
                   </div>
                 </div>
-                <label class="switch">
-                  <input type="checkbox" id="set-headless" />
-                  <span class="slider"></span>
-                </label>
-              </div>
-            </div>
 
-            <div class="save-bar" id="settings-save-bar">
-              <div class="save-bar-info">
-                <span class="save-dot" id="settings-dirty-dot"></span>
-                <span class="muted" id="settings-dirty-hint">Thay đổi sẽ áp dụng ngay sau khi bấm Lưu.</span>
+                <div class="field">
+                  <div class="slot-editor">
+                    <div class="slot-chips" id="bump-slot-chips"></div>
+                    <div class="quick-times-row" data-target="bump">
+                      <span class="muted">Thêm nhanh:</span>
+                      <button type="button" class="mini-chip" data-quick-bump="10:30">+ 10:30</button>
+                      <button type="button" class="mini-chip" data-quick-bump="11:30">+ 11:30</button>
+                      <button type="button" class="mini-chip" data-quick-bump="16:30">+ 16:30</button>
+                      <button type="button" class="mini-chip" data-quick-bump="20:30">+ 20:30</button>
+                    </div>
+                    <div class="slot-add-row">
+                      <div class="time-24-picker">
+                        <select id="bump-hour-24" aria-label="Giờ kéo bài"></select>
+                        <span>:</span>
+                        <select id="bump-min-24" aria-label="Phút kéo bài"></select>
+                      </div>
+                      <input type="hidden" id="bump-slot-new-time" value="11:30" />
+                      <button type="button" class="btn btn-outline btn-sm" id="btn-add-bump-slot">+ Thêm giờ kéo bài</button>
+                    </div>
+                  </div>
+                  <input type="hidden" id="set-bump-slots" />
+                  <span class="help-text">Đặt giờ cố định mỗi ngày (24h). Nếu để trống, tool tự kiểm tra mỗi 60 phút.</span>
+                </div>
+
+                <div class="grid-3 settings-advanced-only hidden">
+                  <div class="field">
+                    <label for="set-bump-window">Phạm vi bài cũ được bình luận lại</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-bump-window" min="1" max="168" />
+                      <span>giờ gần nhất</span>
+                    </div>
+                    <span class="help-text">24 giờ = chỉ kéo các bài đăng trong 1 ngày gần nhất</span>
+                  </div>
+                  <div class="field">
+                    <label for="set-bump-idle">Chờ im ắng tối thiểu trước khi bình luận lại</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-bump-idle" min="1" max="72" />
+                      <span>giờ</span>
+                    </div>
+                    <span class="help-text">Tránh bài vừa đăng hoặc vừa có khách hỏi đã tự kéo</span>
+                  </div>
+                  <div class="field">
+                    <label for="set-max-bumps-post">Số lần bình luận lại tối đa mỗi bài</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-max-bumps-post" min="1" max="10" />
+                      <span>lần / bài</span>
+                    </div>
+                    <span class="help-text">Mặc định 1 lần / bài để tránh spam nhóm</span>
+                  </div>
+                </div>
               </div>
-              <button type="submit" class="btn btn-primary btn-lg">Lưu cài đặt</button>
-            </div>
-          </form>
-        </section>
+
+              <!-- Card 4: Hạn mức & An toàn -->
+              <div class="card settings-card settings-basic">
+                <div class="section-head">
+                  <div class="section-icon icon-amber">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  </div>
+                  <div>
+                    <h2>4. Hạn mức hằng ngày &amp; Quy tắc an toàn</h2>
+                    <p class="muted">Giới hạn tối đa mỗi nick mỗi ngày và tự tắt nhóm bắt duyệt bài</p>
+                  </div>
+                </div>
+
+                <div class="grid-3">
+                  <div class="field">
+                    <label for="set-limit-posts">Hạn mức đăng bài</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-limit-posts" min="1" max="1000" />
+                      <span>bài / ngày</span>
+                    </div>
+                    <span class="help-text">Tối đa 1000 bài/ngày/nick</span>
+                  </div>
+                  <div class="field">
+                    <label for="set-limit-replies">Hạn mức trả lời khách</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-limit-replies" min="1" max="1000" />
+                      <span>lượt / ngày</span>
+                    </div>
+                    <span class="help-text">Tối đa 1000 lượt/ngày/nick</span>
+                  </div>
+                  <div class="field">
+                    <label for="set-limit-bumps">Hạn mức bình luận lại bài viết</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-limit-bumps" min="1" max="1000" />
+                      <span>lượt / ngày</span>
+                    </div>
+                    <span class="help-text">Tối đa 1000 lượt/ngày/nick</span>
+                  </div>
+                </div>
+
+                <div class="toggle-card">
+                  <div class="toggle-row">
+                    <div>
+                      <strong>Tự động tắt nhóm bắt quản trị viên duyệt bài</strong>
+                      <p class="muted">Gặp nhóm bắt duyệt sẽ tự tắt luôn để hôm sau không đăng lại vào nhóm đó nữa.</p>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="set-auto-disable-moderated" />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="settings-advanced-only hidden stack-gap">
+                  <div class="divider"></div>
+                  <div class="grid-2">
+                    <div class="field">
+                      <label>Thời gian nghỉ giữa 2 nhóm khi đăng</label>
+                      <div class="range-group">
+                        <div class="input-unit">
+                          <input type="number" id="set-post-min" min="10" />
+                          <span>giây</span>
+                        </div>
+                        <span class="range-sep">đến</span>
+                        <div class="input-unit">
+                          <input type="number" id="set-post-max" min="10" />
+                          <span>giây</span>
+                        </div>
+                      </div>
+                      <span class="help-text">Khuyên để 90–240 giây để giống người thật</span>
+                    </div>
+
+                    <div class="field">
+                      <label>Thời gian nghỉ giữa 2 bình luận / trả lời</label>
+                      <div class="range-group">
+                        <div class="input-unit">
+                          <input type="number" id="set-cmt-min" min="5" />
+                          <span>giây</span>
+                        </div>
+                        <span class="range-sep">đến</span>
+                        <div class="input-unit">
+                          <input type="number" id="set-cmt-max" min="5" />
+                          <span>giây</span>
+                        </div>
+                      </div>
+                      <span class="help-text">Giãn nhịp khi trả lời nhiều khách cùng lúc</span>
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label>Lệch pha giữa các nick khi đăng / bình luận lại bài viết</label>
+                    <div class="range-group" style="max-width:440px;">
+                      <div class="input-unit">
+                        <input type="number" id="set-stagger-min" min="0" />
+                        <span>giây</span>
+                      </div>
+                      <span class="range-sep">đến</span>
+                      <div class="input-unit">
+                        <input type="number" id="set-stagger-max" min="0" />
+                        <span>giây</span>
+                      </div>
+                    </div>
+                    <span class="help-text">Tránh nhiều nick cùng đăng bài đúng một giây (mặc định 30–90 giây)</span>
+                  </div>
+
+                  <div class="toggle-card">
+                    <div class="toggle-row">
+                      <div>
+                        <strong>Khóa nghiêm ngặt chống trùng IP (Khuyên bật)</strong>
+                        <p class="muted">Chặn tối đa 1 nick dùng IP mạng nhà và chặn trùng Proxy/IP đầu ra giữa các nick.</p>
+                      </div>
+                      <label class="switch">
+                        <input type="checkbox" id="set-strict-ip" />
+                        <span class="slider"></span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Card 5: Trình duyệt (Advanced only) -->
+              <div class="card settings-card settings-advanced-only hidden">
+                <div class="toggle-row">
+                  <div class="section-head">
+                    <div class="section-icon icon-slate">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                    </div>
+                    <div>
+                      <h2>5. Chế độ chạy ẩn trình duyệt Chrome (Headless)</h2>
+                      <p class="muted">Khuyên <b>tắt</b> (hiện cửa sổ Chrome) để trình duyệt có hành vi tự nhiên và giảm nguy cơ bị Facebook quét.</p>
+                    </div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-headless" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Non-overlapping Clean Bottom Save Bar -->
+              <div class="save-bar-static" id="settings-save-bar">
+                <div class="save-bar-info">
+                  <span class="save-dot" id="settings-dirty-dot"></span>
+                  <span class="muted" id="settings-dirty-hint">Thay đổi sẽ áp dụng ngay sau khi bấm Lưu.</span>
+                </div>
+                <button type="submit" class="btn btn-primary btn-lg">Lưu cài đặt</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- LARGE GROUP PICKER MODAL (Built for 300-500+ Groups) -->
+  <div id="scanned-groups-panel" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="scan-modal-title">
+    <div class="modal-dialog modal-xl">
+      <div class="modal-header">
+        <div>
+          <h2 id="scan-modal-title">Chọn nhóm để thêm</h2>
+          <p class="muted" id="scan-modal-sub">Gõ tên tỉnh/từ khóa vào ô tìm kiếm rồi bấm "Tick nhóm đang lọc" để chọn siêu nhanh</p>
+        </div>
+        <button type="button" class="modal-close-btn" id="btn-close-scan-modal" aria-label="Đóng">×</button>
       </div>
-    </main>
+      <div class="modal-toolbar">
+        <input type="search" id="scanned-groups-search" class="modal-search-input" placeholder="Tìm nhanh theo tên nhóm (ví dụ: Thái Bình, Hà Nội, Chợ Tốt)..." />
+        <div class="actions-row">
+          <button type="button" class="btn btn-outline btn-sm" id="btn-scan-select-all">Tick nhóm đang lọc</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-scan-clear-all">Bỏ chọn hết</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="scanned-groups-list" class="scanned-list-modal"></div>
+      </div>
+      <div class="modal-footer">
+        <span class="muted" id="scan-modal-count-info">Đang hiển thị 0 nhóm</span>
+        <div class="actions-row">
+          <button type="button" class="btn btn-outline" id="btn-close-scan-modal-2">Đóng</button>
+          <button type="button" class="btn btn-ok" id="btn-scan-import">Thêm (0) nhóm đã tick</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CLEAN TEMPLATE COMPOSER MODAL -->
+  <div id="tpl-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tpl-modal-title">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="tpl-modal-title">Thêm mẫu nội dung mới</h2>
+          <p class="muted">Chọn loại mẫu, viết chữ hoặc kéo thả ảnh rồi bấm Lưu</p>
+        </div>
+        <button type="button" class="modal-close-btn" id="btn-close-tpl-modal" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body">
+        <form id="form-add-template" class="stack-form">
+          <div class="field">
+            <label>Bạn đang tạo mẫu cho việc gì?</label>
+            <div class="type-cards" id="tpl-type-cards" role="radiogroup" aria-label="Chọn loại mẫu nội dung">
+              <button type="button" class="type-card active" data-value="post">
+                <span class="type-card-icon">📝</span>
+                <div>
+                  <strong>Bài đăng mới</strong>
+                  <span>Đăng lên nhóm (chữ &amp; ảnh)</span>
+                </div>
+              </button>
+              <button type="button" class="type-card" data-value="reply">
+                <span class="type-card-icon">💬</span>
+                <div>
+                  <strong>Trả lời khách</strong>
+                  <span>Trả lời ngay khi khách hỏi</span>
+                </div>
+              </button>
+              <button type="button" class="type-card" data-value="bump">
+                <span class="type-card-icon">🔼</span>
+                <div>
+                  <strong>Bình luận lại</strong>
+                  <span>Kéo bài cũ lên đầu nhóm</span>
+                </div>
+              </button>
+            </div>
+            <select id="tpl-type" class="hidden" aria-hidden="true">
+              <option value="post">Mẫu bài đăng (chữ / ảnh)</option>
+              <option value="reply">Mẫu trả lời khách (SĐT / ảnh)</option>
+              <option value="bump">Mẫu bình luận lại bài viết (chữ / ảnh)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <div class="label-row">
+              <label for="tpl-text">Nội dung chữ <span class="muted" style="font-weight:400;">(để trống nếu chỉ gửi ảnh)</span></label>
+              <div class="spintax-chips" id="spintax-chips">
+                <button type="button" class="mini-chip" data-insert="{Chào|Xin chào|Dạ chào}">+ Chào hỏi</button>
+                <button type="button" class="mini-chip" data-insert="{anh/chị|bạn}">+ Xưng hô</button>
+                <button type="button" class="mini-chip" data-insert="{liên hệ|gọi ngay|nhắn Zalo}">+ Gọi ngay</button>
+                <button type="button" class="mini-chip" data-insert="{ạ|nhé|nha}">+ Cuối câu</button>
+              </div>
+            </div>
+            <textarea id="tpl-text" rows="4" placeholder="Ví dụ: {Chào|Xin chào} cả nhà! Bên em đang có xe ghép giá tốt, {liên hệ|gọi ngay} SĐT 0909... {ạ|nhé}!"></textarea>
+            <span class="help-text" id="tpl-context-hint">Mẹo: Dùng <code>{A|B}</code> để mỗi lần đăng tool tự chọn ngẫu nhiên 1 từ giúp bài tự nhiên hơn.</span>
+          </div>
+
+          <div class="field">
+            <label>Ảnh đính kèm (tùy chọn)</label>
+            <input type="file" id="tpl-images-input" accept="image/*" multiple class="hidden" />
+            <div class="dropzone" id="tpl-dropzone">
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              </div>
+              <div class="dropzone-body">
+                <div class="dropzone-title">Kéo thả ảnh vào đây hoặc bấm nút chọn ảnh</div>
+                <div class="help-text">Bài đăng hỗ trợ nhiều ảnh; trả lời / bình luận lại tự xoay vòng 1 ảnh</div>
+              </div>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-pick-tpl-images">+ Chọn ảnh</button>
+            </div>
+            <div id="tpl-draft-thumbs" class="thumb-grid"></div>
+          </div>
+
+          <div class="actions-row" style="justify-content:space-between;">
+            <button type="button" class="btn btn-outline" id="btn-preview-spintax">Xem thử chữ trộn</button>
+            <div class="actions-row">
+              <button type="button" class="btn btn-outline" id="btn-close-tpl-modal-2">Hủy</button>
+              <button type="submit" class="btn btn-primary">Lưu mẫu này</button>
+            </div>
+          </div>
+          <div id="spintax-preview" class="preview-box hidden"></div>
+        </form>
+      </div>
+    </div>
   </div>
 
   <!-- Image Preview Lightbox -->

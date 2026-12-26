@@ -2,6 +2,9 @@ let state = null;
 let currentSlots = ['08:30', '14:00', '19:30'];
 let currentBumpSlots = [];
 let activeGroupAccountTab = '';
+let scanModalOpen = false;
+let openAccountMenuId = null;
+const selectedGroupIds = new Set();
 const scannedByAccount = new Map();
 let draftTemplateImages = [];
 let addingImageTemplateId = null;
@@ -333,19 +336,80 @@ document.getElementById('nav-tabs').addEventListener('click', (e) => {
   window.switchTab(btn.dataset.tab);
 });
 
+function computeNextPostSlotText(slots, paused) {
+  if (paused) {
+    return 'Mọi lịch tự động đang tạm ngưng — bấm "Tiếp tục chạy" bên phải để mở lại';
+  }
+  const cleanSlots = (Array.isArray(slots) ? slots : [])
+    .filter((s) => /^\d{2}:\d{2}$/.test(s))
+    .sort();
+  if (cleanSlots.length === 0) {
+    return 'Chưa đặt khung giờ đăng bài — vào Lịch chạy & Cài đặt để thêm';
+  }
+  const now = new Date();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  let nextSlot = null;
+  let diffMin = 0;
+  let tomorrow = false;
+
+  for (const s of cleanSlots) {
+    const [hh, mm] = s.split(':').map(Number);
+    const slotMin = hh * 60 + mm;
+    if (slotMin > nowMin) {
+      nextSlot = s;
+      diffMin = slotMin - nowMin;
+      break;
+    }
+  }
+  if (!nextSlot) {
+    nextSlot = cleanSlots[0];
+    const [hh, mm] = nextSlot.split(':').map(Number);
+    diffMin = 24 * 60 - nowMin + (hh * 60 + mm);
+    tomorrow = true;
+  }
+
+  const hLeft = Math.floor(diffMin / 60);
+  const mLeft = diffMin % 60;
+  const countdown = hLeft > 0 ? `${hLeft}g ${mLeft}p` : `${mLeft} phút`;
+  return `Lượt đăng tiếp theo: ${nextSlot}${tomorrow ? ' ngày mai' : ''} (còn ${countdown})`;
+}
+
+function updateTopbarStatus() {
+  if (!state) return;
+  const paused = Boolean(state.settings.masterPaused);
+  const topbar = document.getElementById('global-topbar');
+  const statusBadge = document.getElementById('topbar-status-badge');
+  const nextSlotEl = document.getElementById('topbar-next-slot');
+  const pauseBtn = document.getElementById('btn-master-pause');
+  const sysPill = document.getElementById('sidebar-sys-status');
+
+  if (topbar) topbar.classList.toggle('is-paused', paused);
+  if (statusBadge) {
+    statusBadge.innerHTML = paused
+      ? '<span class="dot dot-paused"></span><strong id="topbar-status-title">Hệ thống đang tạm dừng</strong>'
+      : '<span class="dot dot-ok"></span><strong id="topbar-status-title">Hệ thống đang chạy tự động</strong>';
+  }
+  if (nextSlotEl) {
+    nextSlotEl.textContent = computeNextPostSlotText(state.settings.dailyPostSlots, paused);
+  }
+  if (pauseBtn) {
+    pauseBtn.textContent = paused ? '▶ Tiếp tục chạy' : '⏸ Tạm dừng toàn bộ';
+    pauseBtn.className = `btn ${paused ? 'btn-ok' : 'btn-warn'}`;
+  }
+  if (sysPill) {
+    sysPill.classList.toggle('is-paused', paused);
+    sysPill.innerHTML = paused
+      ? '<span class="dot dot-paused"></span><span>Đang tạm dừng</span>'
+      : '<span class="dot dot-ok"></span><span>Đang chạy tự động</span>';
+  }
+}
+
+setInterval(() => updateTopbarStatus(), 30000);
+
 function renderAll() {
   if (!state) return;
 
-  const paused = Boolean(state.settings.masterPaused);
-  const pauseBtn = document.getElementById('btn-master-pause');
-  pauseBtn.textContent = paused ? '▶ Tiếp tục chạy' : '⏸ Tạm dừng toàn bộ';
-  pauseBtn.className = `btn full ${paused ? 'btn-ok' : 'btn-warn'}`;
-
-  const sysPill = document.getElementById('sidebar-sys-status');
-  sysPill.classList.toggle('is-paused', paused);
-  sysPill.innerHTML = paused
-    ? '<span class="dot dot-paused"></span><span>Đang tạm dừng</span>'
-    : '<span class="dot dot-ok"></span><span>Tự động đang bật</span>';
+  updateTopbarStatus();
 
   document.getElementById('nav-count-accounts').textContent = state.accounts.length;
   document.getElementById('nav-count-groups').textContent = state.groups.length;
@@ -631,7 +695,10 @@ function renderAccounts() {
         const info = formatAccountNetworkInfo(a);
         const isEditorOpen = openProxyEditors.has(a.id);
         const isCheckingIp = checkingIpIds.has(a.id);
+        const isMenuOpen = openAccountMenuId === a.id;
         const draft = isEditorOpen ? getOrInitProxyDraft(a) : null;
+        const accGroups = state.groups.filter((g) => g.accountId === a.id);
+        const enabledGrpCount = accGroups.filter((g) => g.enabled !== false).length;
         return `
         <div class="card account-card ${a.enabled === false ? 'card-disabled' : ''}">
           <div class="card-head" style="margin-bottom:0;">
@@ -651,7 +718,7 @@ function renderAccounts() {
             </div>
           </div>
 
-          ${renderNetworkPillsHtml(info, { showViewport: true })}
+          ${renderNetworkPillsHtml(info, { showViewport: false })}
 
           ${
             info.conflicts.length > 0
@@ -663,29 +730,34 @@ function renderAccounts() {
           }
           ${a.statusNote ? `<p class="net-warn-line">${esc(a.statusNote)}</p>` : ''}
 
-          <div class="account-actions-stack">
-            ${
-              a.status === 'NOT_LOGGED_IN'
-                ? `<div class="account-actions-primary">
-                    <button class="btn btn-primary btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/open')">1. Mở Chrome đăng nhập</button>
-                    <button class="btn btn-ok btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/finish')">2. Xác nhận đã đăng nhập</button>
-                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="toggleProxyEditor(this.dataset.id)">${isEditorOpen ? 'Ẩn Proxy' : 'Gắn Proxy / IP'}</button>
-                    <button class="btn btn-soft-danger btn-sm" data-id="${esc(a.id)}" onclick="deleteAccount(this.dataset.id)">Xóa</button>
-                  </div>`
-                : `<div class="account-actions-primary">
-                    <button class="btn btn-primary btn-sm" data-id="${esc(a.id)}" onclick="openGroupsForAccount(this.dataset.id)">Quản lý nhóm của nick →</button>
-                    ${a.status === 'NEEDS_ATTENTION' || a.status === 'PAUSED' ? `<button class="btn btn-warn btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'resume')">Tiếp tục chạy</button>` : ''}
-                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="checkAccountIpUi(this.dataset.id)" ${isCheckingIp ? 'disabled' : ''}>${isCheckingIp ? 'Đang kiểm tra IP...' : 'Kiểm tra IP'}</button>
-                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="toggleProxyEditor(this.dataset.id)">${isEditorOpen ? 'Ẩn Proxy' : 'Proxy / IP'}</button>
-                  </div>
-                  <div class="account-actions-secondary">
-                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'check')">Kiểm tra nick</button>
-                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/open')">Đăng nhập lại</button>
-                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/finish')">Xác nhận đăng nhập</button>
-                    <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" data-next="${a.enabled !== false ? '0' : '1'}" onclick="toggleAccountEnabled(this.dataset.id, this.dataset.next === '1')">${a.enabled !== false ? 'Tắt nick' : 'Bật nick'}</button>
-                    <button class="btn btn-soft-danger btn-sm" data-id="${esc(a.id)}" onclick="deleteAccount(this.dataset.id)">Xóa</button>
-                  </div>`
-            }
+          <div class="account-actions-bar">
+            <div class="actions-row">
+              ${
+                a.status === 'NOT_LOGGED_IN'
+                  ? `<button class="btn btn-primary btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/open')">1. Mở Chrome đăng nhập</button>
+                     <button class="btn btn-ok btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/finish')">2. Xác nhận đã đăng nhập</button>`
+                  : `<button class="btn btn-primary btn-sm" data-id="${esc(a.id)}" onclick="openGroupsForAccount(this.dataset.id)">Quản lý nhóm (${enabledGrpCount}/${accGroups.length}) →</button>
+                     ${a.status === 'NEEDS_ATTENTION' || a.status === 'PAUSED' ? `<button class="btn btn-warn btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'resume')">Tiếp tục chạy</button>` : ''}
+                     <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="checkAccountIpUi(this.dataset.id)" ${isCheckingIp ? 'disabled' : ''}>${isCheckingIp ? 'Đang kiểm tra IP...' : 'Kiểm tra IP'}</button>`
+              }
+            </div>
+
+            <div class="dropdown-wrap">
+              <button type="button" class="btn btn-outline btn-sm dropdown-trigger" data-id="${esc(a.id)}" aria-expanded="${isMenuOpen}" onclick="toggleAccountMenu(this.dataset.id, event)">⋯ Tùy chọn</button>
+              <div class="dropdown-menu ${isMenuOpen ? '' : 'hidden'}">
+                <button type="button" class="dropdown-item" data-id="${esc(a.id)}" onclick="closeAccountMenu(); toggleProxyEditor(this.dataset.id)">🌐 ${isEditorOpen ? 'Ẩn cấu hình Proxy' : 'Cấu hình Proxy / IP'}</button>
+                ${
+                  a.status !== 'NOT_LOGGED_IN'
+                    ? `<button type="button" class="dropdown-item" data-id="${esc(a.id)}" onclick="closeAccountMenu(); accAction(this.dataset.id, 'check')">🔍 Kiểm tra trạng thái nick</button>
+                       <button type="button" class="dropdown-item" data-id="${esc(a.id)}" onclick="closeAccountMenu(); accAction(this.dataset.id, 'login/open')">🔑 Đăng nhập lại Facebook</button>
+                       <button type="button" class="dropdown-item" data-id="${esc(a.id)}" onclick="closeAccountMenu(); accAction(this.dataset.id, 'login/finish')">✅ Xác nhận đã đăng nhập</button>
+                       <button type="button" class="dropdown-item" data-id="${esc(a.id)}" data-next="${a.enabled !== false ? '0' : '1'}" onclick="closeAccountMenu(); toggleAccountEnabled(this.dataset.id, this.dataset.next === '1')">${a.enabled !== false ? '⏸ Tắt nick này' : '▶ Bật lại nick này'}</button>`
+                    : `<button type="button" class="dropdown-item" data-id="${esc(a.id)}" onclick="closeAccountMenu(); checkAccountIpUi(this.dataset.id)">📡 Kiểm tra IP đầu ra</button>`
+                }
+                <div class="dropdown-divider"></div>
+                <button type="button" class="dropdown-item dropdown-item-danger" data-id="${esc(a.id)}" onclick="closeAccountMenu(); deleteAccount(this.dataset.id)">🗑 Xóa tài khoản</button>
+              </div>
+            </div>
           </div>
           ${isEditorOpen ? renderProxyEditorHtml(a, draft) : ''}
         </div>`;
@@ -734,6 +806,7 @@ window.openGroupsForAccount = (accountId) => {
 window.selectGroupAccountTab = (accountId) => {
   activeGroupAccountTab = accountId || '';
   filterState.groups = activeGroupAccountTab;
+  selectedGroupIds.clear();
   if (activeGroupAccountTab) {
     const scanSel = document.getElementById('scan-group-account');
     const bulkSel = document.getElementById('bulk-group-account');
@@ -819,15 +892,28 @@ function renderGroupAccountTabs() {
   }
 }
 
-function renderGroups() {
-  renderGroupAccountTabs();
-  filterState.groups = populateAccountFilter('groups-filter-account', filterState.groups);
-  renderScannedGroups();
-  const accMap = new Map(state.accounts.map((a) => [a.id, a.name]));
-  const dupSet = new Set(state.duplicateGroupUrls || []);
-  const q = filterState.groupsQuery.trim().toLowerCase();
+window.toggleAccountMenu = (id, ev) => {
+  if (ev) ev.stopPropagation();
+  openAccountMenuId = openAccountMenuId === id ? null : id;
+  renderAccounts();
+};
 
-  const filtered = state.groups.filter((g) => {
+window.closeAccountMenu = () => {
+  if (!openAccountMenuId) return;
+  openAccountMenuId = null;
+  renderAccounts();
+};
+
+document.addEventListener('click', (e) => {
+  if (openAccountMenuId && !e.target.closest('.dropdown-wrap')) {
+    openAccountMenuId = null;
+    if (state) renderAccounts();
+  }
+});
+
+function getFilteredGroups() {
+  const q = filterState.groupsQuery.trim().toLowerCase();
+  return (state?.groups || []).filter((g) => {
     if (filterState.groups && g.accountId !== filterState.groups) return false;
     if (q) {
       const name = (g.name || '').toLowerCase();
@@ -836,6 +922,100 @@ function renderGroups() {
     }
     return true;
   });
+}
+
+function updateGroupsBatchUi(filtered) {
+  const validIds = new Set((state?.groups || []).map((g) => g.id));
+  for (const id of [...selectedGroupIds]) {
+    if (!validIds.has(id)) selectedGroupIds.delete(id);
+  }
+  const bar = document.getElementById('groups-batch-bar');
+  const countEl = document.getElementById('groups-batch-count');
+  const selectAllEl = document.getElementById('groups-select-all');
+  if (bar) bar.classList.toggle('hidden', selectedGroupIds.size === 0);
+  if (countEl) countEl.textContent = `Đã chọn ${selectedGroupIds.size} nhóm`;
+  if (selectAllEl) {
+    const visibleIds = filtered.map((g) => g.id);
+    const checkedVisible = visibleIds.filter((id) => selectedGroupIds.has(id)).length;
+    selectAllEl.disabled = visibleIds.length === 0;
+    selectAllEl.checked = visibleIds.length > 0 && checkedVisible === visibleIds.length;
+    selectAllEl.indeterminate = checkedVisible > 0 && checkedVisible < visibleIds.length;
+  }
+}
+
+window.toggleSelectGroupRow = (id, checked) => {
+  if (checked) selectedGroupIds.add(id);
+  else selectedGroupIds.delete(id);
+  updateGroupsBatchUi(getFilteredGroups());
+};
+
+const groupsSelectAllEl = document.getElementById('groups-select-all');
+if (groupsSelectAllEl) {
+  groupsSelectAllEl.addEventListener('change', (e) => {
+    const filtered = getFilteredGroups();
+    if (e.target.checked) {
+      for (const g of filtered) selectedGroupIds.add(g.id);
+    } else {
+      for (const g of filtered) selectedGroupIds.delete(g.id);
+    }
+    renderGroups();
+  });
+}
+
+document.getElementById('btn-batch-clear')?.addEventListener('click', () => {
+  selectedGroupIds.clear();
+  renderGroups();
+});
+
+document.getElementById('btn-batch-enable')?.addEventListener('click', async () => {
+  const ids = [...selectedGroupIds];
+  if (ids.length === 0) return;
+  try {
+    await Promise.all(ids.map((id) => api(`/api/groups/${encodeURIComponent(id)}`, 'PUT', { enabled: true, disabledReason: '' })));
+    selectedGroupIds.clear();
+    if (state) renderGroups();
+    showToast(`Đã bật ${ids.length} nhóm đã chọn`);
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.getElementById('btn-batch-disable')?.addEventListener('click', async () => {
+  const ids = [...selectedGroupIds];
+  if (ids.length === 0) return;
+  try {
+    await Promise.all(ids.map((id) => api(`/api/groups/${encodeURIComponent(id)}`, 'PUT', { enabled: false })));
+    selectedGroupIds.clear();
+    if (state) renderGroups();
+    showToast(`Đã tắt ${ids.length} nhóm đã chọn`);
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.getElementById('btn-batch-delete')?.addEventListener('click', async () => {
+  const ids = [...selectedGroupIds];
+  if (ids.length === 0) return;
+  if (!confirm(`Xóa ${ids.length} nhóm đang chọn khỏi danh sách?`)) return;
+  try {
+    await Promise.all(ids.map((id) => api(`/api/groups/${encodeURIComponent(id)}`, 'DELETE')));
+    selectedGroupIds.clear();
+    if (state) renderGroups();
+    showToast(`Đã xóa ${ids.length} nhóm`);
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+function renderGroups() {
+  renderGroupAccountTabs();
+  filterState.groups = populateAccountFilter('groups-filter-account', filterState.groups);
+  renderScannedGroups();
+  const accMap = new Map(state.accounts.map((a) => [a.id, a.name]));
+  const dupSet = new Set(state.duplicateGroupUrls || []);
+  const filtered = getFilteredGroups();
+
+  updateGroupsBatchUi(filtered);
 
   const countHint = document.getElementById('groups-count-hint');
   if (countHint) {
@@ -860,29 +1040,37 @@ function renderGroups() {
       state.groups.length === 0
         ? 'Chưa có nhóm nào. Hãy bấm "Quét nhóm của nick này" hoặc dán link ở phía trên.'
         : 'Không tìm thấy nhóm nào khớp bộ lọc hiện tại.';
-    tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${emptyMsg}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${emptyMsg}</td></tr>`;
     return;
   }
   tbody.innerHTML = filtered
     .map((g) => {
       const normUrl = normalizeGroupUrlClient(g.url);
       const isDup = g.enabled !== false && (dupSet.has(g.url) || (normUrl && dupSet.has(normUrl)));
+      const isChecked = selectedGroupIds.has(g.id);
       return `
     <tr>
       <td>
-        <a href="${safeHref(g.url)}" target="_blank" rel="noopener noreferrer"><strong>${esc(g.name || g.url)}</strong></a>
-        <div class="muted">${esc(g.url)}</div>
-        ${isDup ? '<span class="badge-dup">⚠ Trùng nhóm với nick khác</span>' : ''}
-        ${!g.enabled && g.disabledReason ? `<span class="badge-dup">🔒 Tự tắt: ${esc(g.disabledReason)}</span>` : ''}
+        <input type="checkbox" class="tbl-checkbox" ${isChecked ? 'checked' : ''} data-id="${esc(g.id)}" onchange="toggleSelectGroupRow(this.dataset.id, this.checked)" aria-label="Chọn nhóm ${esc(g.name || g.url)}" />
+      </td>
+      <td>
+        <a class="group-name-link" href="${safeHref(g.url)}" target="_blank" rel="noopener noreferrer" title="${esc(g.url)}">${esc(g.name || g.url)}</a>
+        ${isDup ? '<div><span class="badge-dup">⚠ Trùng nhóm với nick khác</span></div>' : ''}
+        ${!g.enabled && g.disabledReason ? `<div><span class="badge-dup">🔒 Tự tắt: ${esc(g.disabledReason)}</span></div>` : ''}
       </td>
       <td><span class="acc-pill">${esc(accMap.get(g.accountId) || 'Chưa gán')}</span></td>
       <td style="font-variant-numeric:tabular-nums;">${fmtTime(g.lastPostedAt)}</td>
-      <td><span class="badge ${g.enabled ? 'badge-ready' : 'badge-muted'}">${g.enabled ? 'Đang bật' : 'Đã tắt'}</span></td>
       <td>
-        <div class="actions-row">
-          <button class="btn btn-outline btn-sm" data-id="${esc(g.id)}" data-next="${!g.enabled ? '1' : '0'}" onclick="toggleGroup(this.dataset.id, this.dataset.next === '1')">${g.enabled ? 'Tắt' : 'Bật'}</button>
-          <button class="btn btn-soft-danger btn-sm" data-id="${esc(g.id)}" onclick="deleteGroup(this.dataset.id)">Xóa</button>
+        <div class="switch-cell">
+          <label class="switch switch-sm" title="${g.enabled ? 'Tắt nhóm này' : 'Bật nhóm này'}">
+            <input type="checkbox" ${g.enabled ? 'checked' : ''} data-id="${esc(g.id)}" onchange="toggleGroup(this.dataset.id, this.checked)" />
+            <span class="slider"></span>
+          </label>
+          <span class="muted" style="font-weight:600; color:${g.enabled ? '#065f46' : 'var(--muted)'};">${g.enabled ? 'Bật' : 'Tắt'}</span>
         </div>
+      </td>
+      <td>
+        <button class="btn btn-soft-danger btn-sm" data-id="${esc(g.id)}" onclick="deleteGroup(this.dataset.id)">Xóa</button>
       </td>
     </tr>`;
     })
@@ -906,9 +1094,9 @@ function renderTemplates() {
   }
 
   const allSections = [
-    ['post', 'Mẫu bài đăng (chữ / ảnh)', 'icon-blue'],
-    ['reply', 'Mẫu trả lời bình luận khách (SĐT / ảnh)', 'icon-green'],
-    ['bump', 'Mẫu bình luận lại bài viết (chữ / ảnh)', 'icon-amber'],
+    ['post', '📝 Mẫu bài đăng (chữ / ảnh)', 'badge-running'],
+    ['reply', '💬 Mẫu trả lời khách (SĐT / ảnh)', 'badge-ready'],
+    ['bump', '🔼 Mẫu bình luận lại bài viết (chữ / ảnh)', 'badge-muted'],
   ];
   const visibleSections =
     filterState.templateType === 'all'
@@ -926,8 +1114,8 @@ function renderTemplates() {
         </div>
         ${
           items.length === 0
-            ? '<p class="muted">Chưa có mẫu nào trong nhóm này.</p>'
-            : items
+            ? '<p class="muted">Chưa có mẫu nào — bấm nút <b>+ Thêm mẫu mới</b> ở góc phải trên để tạo.</p>'
+            : `<div class="tpl-grid">${items
                 .map((t) => {
                   const imgs = Array.isArray(t.images) ? t.images : [];
                   const thumbsHtml =
@@ -943,19 +1131,25 @@ function renderTemplates() {
                           .join('')}</div>`
                       : '';
                   return `
-              <div class="template-item-row ${t.enabled ? '' : 'template-item-disabled'}">
-                <div style="flex:1; min-width:0;">
+              <div class="tpl-card ${t.enabled ? '' : 'is-disabled'}">
+                <div class="tpl-card-head">
+                  <span class="badge ${t.enabled ? 'badge-ready' : 'badge-muted'}">${t.enabled ? 'Đang bật' : 'Đang tắt'}</span>
+                  <label class="switch switch-sm" title="${t.enabled ? 'Tắt mẫu này' : 'Bật mẫu này'}">
+                    <input type="checkbox" ${t.enabled ? 'checked' : ''} data-id="${esc(t.id)}" onchange="toggleTemplate(this.dataset.id, this.checked)" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="tpl-card-body">
                   <div class="template-text">${t.text ? esc(t.text) : '<span class="muted">(Mẫu chỉ gửi ảnh)</span>'}</div>
                   ${thumbsHtml}
                 </div>
-                <div class="actions-row">
+                <div class="tpl-card-footer">
                   <button class="btn btn-outline btn-sm" data-id="${esc(t.id)}" onclick="pickImageForExistingTemplate(this.dataset.id)">+ Thêm ảnh</button>
-                  <button class="btn btn-outline btn-sm" data-id="${esc(t.id)}" data-next="${!t.enabled ? '1' : '0'}" onclick="toggleTemplate(this.dataset.id, this.dataset.next === '1')">${t.enabled ? 'Đang bật' : 'Đang tắt'}</button>
                   <button class="btn btn-soft-danger btn-sm" data-id="${esc(t.id)}" onclick="deleteTemplate(this.dataset.id)">Xóa</button>
                 </div>
               </div>`;
                 })
-                .join('')
+                .join('')}</div>`
         }
       </div>`;
     })
@@ -1042,16 +1236,6 @@ window.removeSlot = (slot) => {
   setSettingsDirty(true);
 };
 
-document.getElementById('btn-add-slot').onclick = () => {
-  const val = document.getElementById('slot-new-time').value;
-  if (!/^\d{2}:\d{2}$/.test(val)) return;
-  if (!currentSlots.includes(val)) {
-    currentSlots = [...currentSlots, val].sort();
-    renderSlotChips();
-    setSettingsDirty(true);
-  }
-};
-
 function renderBumpSlotChips() {
   const container = document.getElementById('bump-slot-chips');
   if (!container) return;
@@ -1075,15 +1259,76 @@ window.removeBumpSlot = (slot) => {
   setSettingsDirty(true);
 };
 
-document.getElementById('btn-add-bump-slot').onclick = () => {
-  const val = document.getElementById('bump-slot-new-time').value;
+function init24hTimePicker(hourId, minId, hiddenId, defaultVal) {
+  const hourEl = document.getElementById(hourId);
+  const minEl = document.getElementById(minId);
+  const hiddenEl = document.getElementById(hiddenId);
+  if (!hourEl || !minEl || !hiddenEl) return;
+
+  const [defH, defM] = (defaultVal || '12:00').split(':');
+  hourEl.innerHTML = Array.from({ length: 24 }, (_, i) => {
+    const v = String(i).padStart(2, '0');
+    return `<option value="${v}" ${v === defH ? 'selected' : ''}>${v}g</option>`;
+  }).join('');
+  minEl.innerHTML = Array.from({ length: 60 }, (_, i) => {
+    const v = String(i).padStart(2, '0');
+    return `<option value="${v}" ${v === defM ? 'selected' : ''}>${v}p</option>`;
+  }).join('');
+
+  const sync = () => {
+    hiddenEl.value = `${hourEl.value}:${minEl.value}`;
+  };
+  hourEl.addEventListener('change', sync);
+  minEl.addEventListener('change', sync);
+  sync();
+}
+
+init24hTimePicker('slot-hour-24', 'slot-min-24', 'slot-new-time', '12:00');
+init24hTimePicker('bump-hour-24', 'bump-min-24', 'bump-slot-new-time', '11:30');
+
+function addPostSlotValue(val) {
+  if (!/^\d{2}:\d{2}$/.test(val)) return;
+  if (!currentSlots.includes(val)) {
+    currentSlots = [...currentSlots, val].sort();
+    renderSlotChips();
+    setSettingsDirty(true);
+    showToast(`Đã thêm giờ đăng ${val} — nhớ bấm "Lưu cài đặt"`);
+  } else {
+    showToast(`Giờ đăng ${val} đã có trong danh sách`);
+  }
+}
+
+function addBumpSlotValue(val) {
   if (!/^\d{2}:\d{2}$/.test(val)) return;
   if (!currentBumpSlots.includes(val)) {
     currentBumpSlots = [...currentBumpSlots, val].sort();
     renderBumpSlotChips();
     setSettingsDirty(true);
+    showToast(`Đã thêm giờ bình luận lại ${val} — nhớ bấm "Lưu cài đặt"`);
+  } else {
+    showToast(`Giờ bình luận lại ${val} đã có trong danh sách`);
   }
+}
+
+document.getElementById('btn-add-slot').onclick = () => {
+  addPostSlotValue(document.getElementById('slot-new-time').value);
 };
+
+document.getElementById('btn-add-bump-slot').onclick = () => {
+  addBumpSlotValue(document.getElementById('bump-slot-new-time').value);
+};
+
+document.addEventListener('click', (e) => {
+  const quickPost = e.target.closest('[data-quick-slot]');
+  if (quickPost) {
+    addPostSlotValue(quickPost.dataset.quickSlot);
+    return;
+  }
+  const quickBump = e.target.closest('[data-quick-bump]');
+  if (quickBump) {
+    addBumpSlotValue(quickBump.dataset.quickBump);
+  }
+});
 
 function renderSettings() {
   if (renderSettings._loaded) return;
@@ -1670,34 +1915,120 @@ function getActiveScanAccountId() {
   return document.getElementById('scan-group-account')?.value || '';
 }
 
+function openScanModal() {
+  scanModalOpen = true;
+  renderScannedGroups();
+  const searchInput = document.getElementById('scanned-groups-search');
+  if (searchInput) setTimeout(() => searchInput.focus(), 40);
+}
+
+function closeScanModal() {
+  scanModalOpen = false;
+  const panel = document.getElementById('scanned-groups-panel');
+  if (panel) panel.classList.add('hidden');
+}
+
+function openTemplateModal() {
+  const modal = document.getElementById('tpl-modal');
+  if (!modal) return;
+  if (['post', 'reply', 'bump'].includes(filterState.templateType)) {
+    syncTemplateTypeUi(filterState.templateType);
+  }
+  modal.classList.remove('hidden');
+  const textarea = document.getElementById('tpl-text');
+  if (textarea) setTimeout(() => textarea.focus(), 40);
+}
+
+function closeTemplateModal() {
+  const modal = document.getElementById('tpl-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+document.getElementById('btn-open-scan-modal')?.addEventListener('click', () => openScanModal());
+document.getElementById('btn-close-scan-modal')?.addEventListener('click', () => closeScanModal());
+document.getElementById('btn-close-scan-modal-2')?.addEventListener('click', () => closeScanModal());
+document.getElementById('scanned-groups-panel')?.addEventListener('click', (e) => {
+  if (e.target.id === 'scanned-groups-panel') closeScanModal();
+});
+
+document.getElementById('btn-open-tpl-modal')?.addEventListener('click', () => openTemplateModal());
+document.getElementById('btn-close-tpl-modal')?.addEventListener('click', () => closeTemplateModal());
+document.getElementById('btn-close-tpl-modal-2')?.addEventListener('click', () => closeTemplateModal());
+document.getElementById('tpl-modal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'tpl-modal') closeTemplateModal();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (openAccountMenuId) {
+    openAccountMenuId = null;
+    if (state) renderAccounts();
+  }
+  if (scanModalOpen) closeScanModal();
+  const tplModal = document.getElementById('tpl-modal');
+  if (tplModal && !tplModal.classList.contains('hidden')) closeTemplateModal();
+});
+
+function getFilteredScannedGroups(scanState) {
+  const query = (document.getElementById('scanned-groups-search')?.value || '').trim().toLowerCase();
+  return scanState.groups.filter(
+    (g) => !query || g.name.toLowerCase().includes(query) || g.url.toLowerCase().includes(query)
+  );
+}
+
 function renderScannedGroups() {
   const accountId = getActiveScanAccountId();
   const scanState = getAccountScanState(accountId);
   const panel = document.getElementById('scanned-groups-panel');
+  const openBtn = document.getElementById('btn-open-scan-modal');
   const listEl = document.getElementById('scanned-groups-list');
   const importBtn = document.getElementById('btn-scan-import');
+  const selectAllBtn = document.getElementById('btn-scan-select-all');
   const scanBtn = document.getElementById('btn-scan-groups');
   const statusEl = document.getElementById('scan-groups-status');
-  const query = (document.getElementById('scanned-groups-search').value || '').trim().toLowerCase();
+  const modalTitle = document.getElementById('scan-modal-title');
+  const modalCountInfo = document.getElementById('scan-modal-count-info');
+  const query = (document.getElementById('scanned-groups-search')?.value || '').trim();
 
   if (scanBtn) scanBtn.disabled = !accountId || scanState.scanning;
-  if (statusEl) statusEl.textContent = scanState.status || '';
+  if (statusEl) {
+    statusEl.textContent =
+      scanState.status || 'Bấm nút bên phải để tool tự lấy danh sách nhóm từ Facebook';
+  }
+  if (openBtn) {
+    if (scanState.groups.length > 0) {
+      openBtn.classList.remove('hidden');
+      openBtn.textContent = `Mở danh sách vừa quét (${scanState.groups.length})`;
+    } else {
+      openBtn.classList.add('hidden');
+    }
+  }
 
-  if (scanState.groups.length === 0) {
+  if (scanState.groups.length === 0 || !scanModalOpen) {
     panel.classList.add('hidden');
     return;
   }
   panel.classList.remove('hidden');
 
-  const filtered = scanState.groups.filter(
-    (g) => !query || g.name.toLowerCase().includes(query) || g.url.toLowerCase().includes(query)
-  );
+  const filtered = getFilteredScannedGroups(scanState);
+  const filteredUnaddedCount = filtered.filter((g) => !g.alreadyAdded).length;
   const accName = state?.accounts?.find((a) => a.id === accountId)?.name || 'nick này';
+
+  if (modalTitle) modalTitle.textContent = `Chọn nhóm để thêm vào "${accName}"`;
+  if (modalCountInfo) {
+    modalCountInfo.textContent = `Đang hiển thị ${filtered.length}/${scanState.groups.length} nhóm • Đã tick ${scanState.selected.size} nhóm`;
+  }
+  if (selectAllBtn) {
+    selectAllBtn.textContent = query
+      ? `Tick ${filteredUnaddedCount} nhóm đang lọc`
+      : `Tick tất cả chưa thêm (${filteredUnaddedCount})`;
+    selectAllBtn.disabled = filteredUnaddedCount === 0;
+  }
   importBtn.textContent = `Thêm (${scanState.selected.size}) nhóm vào ${accName}`;
   importBtn.disabled = scanState.selected.size === 0;
 
   if (filtered.length === 0) {
-    listEl.innerHTML = '<div class="muted">Không tìm thấy nhóm phù hợp.</div>';
+    listEl.innerHTML = '<div class="muted" style="grid-column:1/-1; text-align:center; padding:24px;">Không tìm thấy nhóm nào khớp từ khóa đang nhập.</div>';
     return;
   }
 
@@ -1706,15 +2037,14 @@ function renderScannedGroups() {
       const checked = scanState.selected.has(g.url);
       const others = Array.isArray(g.usedByOtherAccounts) ? g.usedByOtherAccounts : [];
       return `
-      <label class="scanned-item ${checked ? 'selected' : ''} ${g.alreadyAdded ? 'added' : ''}">
+      <label class="scanned-item ${checked ? 'selected' : ''} ${g.alreadyAdded ? 'added' : ''}" title="${esc(g.url)}">
         <input type="checkbox" ${checked ? 'checked' : ''} ${g.alreadyAdded ? 'disabled' : ''} data-acc="${esc(accountId)}" data-url="${esc(g.url)}" onchange="toggleScannedGroup(this.dataset.acc, this.dataset.url, this.checked)" />
         <div class="scanned-info">
           <div class="scanned-name">
-            ${esc(g.name)}
+            <span>${esc(g.name)}</span>
             ${g.alreadyAdded ? '<span class="badge badge-muted">Đã có</span>' : ''}
             ${others.length > 0 ? `<span class="badge-dup">⚠ Đang bật ở: ${esc(others.join(', '))}</span>` : ''}
           </div>
-          <div class="scanned-url">${esc(g.url)}</div>
         </div>
       </label>`;
     })
@@ -1732,10 +2062,16 @@ document.getElementById('scanned-groups-search').oninput = () => renderScannedGr
 
 document.getElementById('btn-scan-select-all').onclick = () => {
   const scanState = getAccountScanState(getActiveScanAccountId());
-  for (const g of scanState.groups) {
-    if (!g.alreadyAdded) scanState.selected.add(g.url);
+  const filtered = getFilteredScannedGroups(scanState);
+  let added = 0;
+  for (const g of filtered) {
+    if (!g.alreadyAdded && !scanState.selected.has(g.url)) {
+      scanState.selected.add(g.url);
+      added += 1;
+    }
   }
   renderScannedGroups();
+  if (added > 0) showToast(`Đã tick ${added} nhóm khớp bộ lọc`);
 };
 
 document.getElementById('btn-scan-clear-all').onclick = () => {
@@ -1759,11 +2095,14 @@ async function scanAccountGroups(accountId) {
     const res = await api(`/api/accounts/${encodeURIComponent(accountId)}/scan-groups`, 'POST');
     scanState.groups = res.groups || [];
     scanState.selected.clear();
-    scanState.status = `Đã tìm thấy ${scanState.groups.length} nhóm của "${acc.name}". Hãy tick chọn các nhóm muốn đăng bài.`;
+    scanState.status = `Đã tìm thấy ${scanState.groups.length} nhóm của "${acc.name}". Bấm "Mở danh sách vừa quét" để chọn nhóm.`;
     if (scanState.groups.length === 0) {
       showToast(`Không tìm thấy nhóm nào cho "${acc.name}" — hãy kiểm tra nick đã đăng nhập chưa`);
     } else {
       showToast(`Đã quét xong ${scanState.groups.length} nhóm cho "${acc.name}"!`);
+      if (getActiveScanAccountId() === accountId) {
+        scanModalOpen = true;
+      }
     }
   } catch (err) {
     scanState.status = `Lỗi quét nhóm: ${err.message}`;
@@ -1816,6 +2155,7 @@ document.getElementById('btn-scan-import').onclick = async () => {
     if (scanState.selected.has(g.url)) g.alreadyAdded = true;
   }
   scanState.selected.clear();
+  closeScanModal();
   renderScannedGroups();
   const accName = state?.accounts?.find((a) => a.id === accountId)?.name || 'tài khoản';
   showToast(`Đã thêm ${res.added.length} nhóm vào "${accName}"!`);
@@ -1984,6 +2324,7 @@ document.getElementById('form-add-template').onsubmit = async (e) => {
     draftTemplateImages = [];
     renderDraftTemplateThumbs();
     document.getElementById('spintax-preview').classList.add('hidden');
+    closeTemplateModal();
     showToast('Đã lưu mẫu nội dung');
   } catch (err) {
     showToast(err.message);
