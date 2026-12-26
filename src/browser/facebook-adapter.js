@@ -881,15 +881,30 @@ export class FacebookAdapter {
       /^(nhóm công khai|nhóm riêng tư|public group|private group|\d[\d.,\skm]*\s*(thành viên|members?)|hoạt động gần nhất|lần hoạt động gần nhất|last active)/i;
 
     const map = new Map();
+    const excludedUrls = new Set();
 
-    const addCandidate = (rawHref, rawText, { requireName = false } = {}) => {
+    const extractCanonicalGroupUrl = (rawHref) => {
       let href = String(rawHref || '').trim();
-      if (!href) return;
+      if (!href) return '';
       if (href.startsWith('/')) href = `https://www.facebook.com${href}`;
       const canonical = normalizeGroupUrl(href);
-      if (!canonical) return;
+      if (!canonical) return '';
       const slug = canonical.split('/groups/')[1]?.toLowerCase() || '';
-      if (!slug || RESERVED_SLUGS.has(slug)) return;
+      if (!slug || RESERVED_SLUGS.has(slug)) return '';
+      return canonical;
+    };
+
+    const markExcluded = (rawHref) => {
+      const canonical = extractCanonicalGroupUrl(rawHref);
+      if (!canonical) return;
+      excludedUrls.add(canonical);
+      map.delete(canonical);
+    };
+
+    const addCandidate = (rawHref, rawText, { requireName = false } = {}) => {
+      const canonical = extractCanonicalGroupUrl(rawHref);
+      if (!canonical || excludedUrls.has(canonical)) return;
+      const slug = canonical.split('/groups/')[1]?.toLowerCase() || '';
 
       const rawFirstLine = String(rawText || '')
         .split(/\r?\n/)
@@ -916,19 +931,35 @@ export class FacebookAdapter {
       }
     };
 
-    const collectFromJsonNode = (node, depth = 0, seen = new WeakSet()) => {
+    const EXCLUDED_JSON_CONTAINER_KEY =
+      /^(?:all_)?(?:viewer_)?(?:pending_?groups|pending_?group_?joins|pending_?join_?requests|requested_?groups|groups_?pending_?approval|group_?join_?requests|invited_?groups|group_?invitations?|suggested_?groups|non_?member_?groups|unjoined_?groups)$/i;
+    const JOINED_STATES = new Set(['MEMBER', 'ADMIN', 'MODERATOR', 'JOINED']);
+
+    const collectFromJsonNode = (node, depth = 0, seen = new WeakSet(), inExcludedSection = false) => {
       if (!node || typeof node !== 'object' || depth > 24) return;
       if (seen.has(node)) return;
       seen.add(node);
 
       if (Array.isArray(node)) {
-        for (const el of node) collectFromJsonNode(el, depth + 1, seen);
+        for (const el of node) collectFromJsonNode(el, depth + 1, seen, inExcludedSection);
         return;
       }
 
       const typename = node.__typename;
-      const joinState = typeof node.viewer_join_state === 'string' ? node.viewer_join_state.toUpperCase() : '';
-      const isExplicitNonMember = Boolean(joinState) && !['MEMBER', 'ADMIN', 'MODERATOR'].includes(joinState);
+      const rawJoinState =
+        node.viewer_join_state ??
+        node.viewer_membership_state ??
+        node.membership_state ??
+        node.join_state ??
+        node.viewer_group_membership_status ??
+        '';
+      const joinState = typeof rawJoinState === 'string' ? rawJoinState.trim().toUpperCase() : '';
+      const isExplicitNonMember =
+        (Boolean(joinState) && !JOINED_STATES.has(joinState)) ||
+        node.is_viewer_member === false ||
+        node.viewer_is_member === false ||
+        node.viewer_has_pending_join_request === true ||
+        node.has_pending_join_request === true;
       const groupName =
         typeof node.name === 'string' && node.name.trim()
           ? node.name.trim()
@@ -936,11 +967,9 @@ export class FacebookAdapter {
             ? node.group_name.trim()
             : '';
 
-      if (
-        !isExplicitNonMember &&
-        groupName &&
-        (typename === 'Group' || (typeof node.url === 'string' && /\/groups\/[^/?#]+/i.test(node.url)))
-      ) {
+      const isGroupLike =
+        typename === 'Group' || (typeof node.url === 'string' && /\/groups\/[^/?#]+/i.test(node.url));
+      if (isGroupLike) {
         const urlCandidate =
           typeof node.url === 'string' && /\/groups\//i.test(node.url)
             ? node.url
@@ -948,13 +977,18 @@ export class FacebookAdapter {
               ? `/groups/${node.id}/`
               : '';
         if (urlCandidate) {
-          addCandidate(urlCandidate, groupName, { requireName: true });
+          if (inExcludedSection || isExplicitNonMember) {
+            markExcluded(urlCandidate);
+          } else if (groupName) {
+            addCandidate(urlCandidate, groupName, { requireName: true });
+          }
         }
       }
 
-      for (const val of Object.values(node)) {
+      for (const [key, val] of Object.entries(node)) {
         if (val && typeof val === 'object') {
-          collectFromJsonNode(val, depth + 1, seen);
+          const childExcluded = inExcludedSection || EXCLUDED_JSON_CONTAINER_KEY.test(key);
+          collectFromJsonNode(val, depth + 1, seen, childExcluded);
         }
       }
     };
@@ -998,7 +1032,16 @@ export class FacebookAdapter {
         const rawItems = await page
           .evaluate(() => {
             const GENERIC =
-              /^(xem nhóm|view group|truy cập nhóm|visit group|đã tham gia|joined|mở nhóm|rời khỏi nhóm|leave group|ghim nhóm|pin group|bỏ ghim|unpin|xem tất cả|see all|xem thêm|see more|tùy chọn khác|more)$/i;
+              /^(xem nhóm|view group|truy cập nhóm|visit group|đã tham gia|joined|mở nhóm|rời khỏi nhóm|leave group|ghim nhóm|pin group|bỏ ghim|unpin|xem tất cả|see all|xem thêm|see more|tùy chọn khác|more|hủy yêu cầu|huỷ yêu cầu|cancel request|tham gia nhóm|join group)$/i;
+            const EXCLUDED_HEADING =
+              /^(yêu cầu đang chờ|yêu cầu tham gia|yêu cầu vào nhóm|nhóm đang chờ duyệt|nhóm đã yêu cầu tham gia|đang chờ phê duyệt|đang chờ duyệt|lời mời tham gia nhóm|lời mời vào nhóm|gợi ý cho bạn|nhóm gợi ý|pending requests?|pending group requests?|groups? you['’]ve requested to join|pending invitations?|group invites?|suggested for you|suggested groups?)(\s*\(\d+\))?$/i;
+            const JOINED_HEADING =
+              /^(tất cả nhóm bạn đã tham gia|nhóm bạn đã tham gia|nhóm bạn quản lý|nhóm của bạn|all groups you['’]ve joined|groups? you['’]ve joined|groups? you manage|your groups?)(\s*\(\d+\))?$/i;
+            const PENDING_BTN =
+              /^(hủy yêu cầu|huỷ yêu cầu|cancel request|đã gửi yêu cầu|yêu cầu đã gửi|requested|đang chờ phê duyệt|đang chờ duyệt|pending|tham gia nhóm|tham gia|join group|join|chấp nhận|accept|từ chối|decline)$/i;
+            const PENDING_STATUS_LINE =
+              /^(đang chờ phê duyệt|đang chờ duyệt|đã gửi yêu cầu tham gia|đã gửi yêu cầu|yêu cầu đã gửi|yêu cầu tham gia đang chờ|yêu cầu đang chờ|bạn đã yêu cầu tham gia|chờ quản trị viên (phê )?duyệt|chờ phê duyệt tham gia|chờ duyệt tham gia|pending approval|pending request|request sent|awaiting approval|requested to join|awaiting admin approval)/i;
+
             const roots = [];
             const mainEl = document.querySelector('[role="main"]');
             if (mainEl) roots.push(mainEl);
@@ -1013,42 +1056,105 @@ export class FacebookAdapter {
               return m ? m[1].toLowerCase() : '';
             };
 
+            const isPreceding = (a, b) =>
+              Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
             const out = [];
             for (const root of roots) {
+              const sectionHeadings = [];
+              for (const h of root.querySelectorAll('h1, h2, h3, h4, [role="heading"], span[dir="auto"]')) {
+                const label = (h.innerText || '').trim().replace(/\s+/g, ' ');
+                if (!label || label.length > 80) continue;
+                if (EXCLUDED_HEADING.test(label)) {
+                  sectionHeadings.push({ el: h, excluded: true });
+                } else if (JOINED_HEADING.test(label)) {
+                  sectionHeadings.push({ el: h, excluded: false });
+                }
+              }
+
+              const isInExcludedSection = (el) => {
+                let last = null;
+                for (const h of sectionHeadings) {
+                  if (h.el === el || h.el.contains(el)) continue;
+                  if (isPreceding(h.el, el)) last = h;
+                }
+                return Boolean(last && last.excluded);
+              };
+
               const links = Array.from(root.querySelectorAll('a[href*="/groups/"]'));
               for (const a of links) {
                 const rawHref = a.getAttribute('href') || '';
                 const slug = extractSlug(rawHref);
+                let excluded = isInExcludedSection(a);
+
+                let singleCard = null;
+                let card = a.parentElement;
+                for (let step = 0; step < 5 && card && card !== root; step++) {
+                  const slugsInCard = new Set(
+                    Array.from(card.querySelectorAll('a[href*="/groups/"]'))
+                      .map((x) => extractSlug(x.getAttribute('href')))
+                      .filter(Boolean)
+                  );
+                  if (slugsInCard.size > 1) break;
+                  singleCard = card;
+                  card = card.parentElement;
+                }
+
+                if (!excluded && singleCard) {
+                  const btns = singleCard.querySelectorAll('button, [role="button"]');
+                  for (const btn of btns) {
+                    const btnText = (btn.innerText || btn.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ');
+                    if (PENDING_BTN.test(btnText)) {
+                      excluded = true;
+                      break;
+                    }
+                  }
+                }
+
+                if (!excluded && singleCard) {
+                  const statusEls = singleCard.querySelectorAll('span, div, p, small, strong, em, label');
+                  for (const el of statusEls) {
+                    if (el.querySelector('a[href*="/groups/"]')) continue;
+                    const t = (el.innerText || '').trim().replace(/\s+/g, ' ');
+                    if (t && PENDING_STATUS_LINE.test(t)) {
+                      excluded = true;
+                      break;
+                    }
+                  }
+                  if (!excluded) {
+                    const lines = (singleCard.innerText || '')
+                      .split(/\r?\n/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    if (lines.some((line) => PENDING_STATUS_LINE.test(line))) {
+                      excluded = true;
+                    }
+                  }
+                }
+
+                if (excluded) {
+                  out.push({ rawHref, text: '', excluded: true });
+                  continue;
+                }
+
                 let text = (a.innerText || a.getAttribute('aria-label') || a.getAttribute('title') || '').trim();
                 if (!text || GENERIC.test(text)) {
                   const imgAlt = (a.querySelector('img[alt]')?.getAttribute('alt') || '').trim();
                   if (imgAlt && !GENERIC.test(imgAlt)) text = imgAlt;
                 }
-                if (!text || GENERIC.test(text)) {
-                  // Walk up to the enclosing single-group card (max 4 levels) to find its real title
-                  let card = a.parentElement;
-                  for (let step = 0; step < 4 && card && card !== root; step++) {
-                    const slugsInCard = new Set(
-                      Array.from(card.querySelectorAll('a[href*="/groups/"]'))
-                        .map((x) => extractSlug(x.getAttribute('href')))
-                        .filter(Boolean)
-                    );
-                    if (slugsInCard.size > 1) break;
-                    const candidates = Array.from(
-                      card.querySelectorAll('a[href*="/groups/"], h1, h2, h3, h4, strong, span[dir="auto"]')
-                    );
-                    for (const el of candidates) {
-                      const t = (el.innerText || el.getAttribute('aria-label') || '').trim().split(/\r?\n/)[0]?.trim() || '';
-                      if (t && !GENERIC.test(t) && t.toLowerCase() !== slug) {
-                        text = t;
-                        break;
-                      }
+                if ((!text || GENERIC.test(text)) && singleCard) {
+                  const candidates = Array.from(
+                    singleCard.querySelectorAll('a[href*="/groups/"], h1, h2, h3, h4, strong, span[dir="auto"]')
+                  );
+                  for (const el of candidates) {
+                    const t = (el.innerText || el.getAttribute('aria-label') || '').trim().split(/\r?\n/)[0]?.trim() || '';
+                    if (t && !GENERIC.test(t) && t.toLowerCase() !== slug) {
+                      text = t;
+                      break;
                     }
-                    if (text && !GENERIC.test(text)) break;
-                    card = card.parentElement;
                   }
                 }
-                out.push({ rawHref, text });
+                out.push({ rawHref, text, excluded: false });
               }
             }
             return out;
@@ -1056,7 +1162,11 @@ export class FacebookAdapter {
           .catch(() => []);
 
         for (const item of rawItems) {
-          addCandidate(item.rawHref, item.text);
+          if (item.excluded) {
+            markExcluded(item.rawHref);
+          } else {
+            addCandidate(item.rawHref, item.text);
+          }
         }
       };
 
@@ -1082,15 +1192,31 @@ export class FacebookAdapter {
         await page
           .evaluate(() => {
             const pattern = /^(xem thêm|see more|hiển thị thêm|show more)(\s*\(\d+\))?$/i;
+            const EXCLUDED_HEADING =
+              /^(yêu cầu đang chờ|yêu cầu tham gia|yêu cầu vào nhóm|nhóm đang chờ duyệt|nhóm đã yêu cầu tham gia|đang chờ phê duyệt|đang chờ duyệt|lời mời tham gia nhóm|lời mời vào nhóm|gợi ý cho bạn|nhóm gợi ý|pending requests?|pending group requests?|groups? you['’]ve requested to join|pending invitations?|group invites?|suggested for you|suggested groups?)(\s*\(\d+\))?$/i;
+            const JOINED_HEADING =
+              /^(tất cả nhóm bạn đã tham gia|nhóm bạn đã tham gia|nhóm bạn quản lý|nhóm của bạn|all groups you['’]ve joined|groups? you['’]ve joined|groups? you manage|your groups?)(\s*\(\d+\))?$/i;
             const roots = [document.querySelector('[role="main"]'), ...document.querySelectorAll('[role="navigation"]')].filter(Boolean);
             let clicked = 0;
             for (const root of roots) {
+              const headings = [];
+              for (const h of root.querySelectorAll('h1, h2, h3, h4, [role="heading"], span[dir="auto"]')) {
+                const t = (h.innerText || '').trim().replace(/\s+/g, ' ');
+                if (!t || t.length > 80) continue;
+                if (EXCLUDED_HEADING.test(t)) headings.push({ el: h, excluded: true });
+                else if (JOINED_HEADING.test(t)) headings.push({ el: h, excluded: false });
+              }
               const btns = root.querySelectorAll('button, [role="button"]');
               for (const btn of btns) {
                 if (clicked >= 4) break;
                 if (btn.getAttribute('data-fb-auto-expanded') === '1') continue;
                 const label = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
                 if (!pattern.test(label)) continue;
+                let lastHeading = null;
+                for (const h of headings) {
+                  if (h.el.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING) lastHeading = h;
+                }
+                if (lastHeading && lastHeading.excluded) continue;
                 const rect = btn.getBoundingClientRect();
                 if (rect.width === 0 || rect.height === 0) continue;
                 btn.setAttribute('data-fb-auto-expanded', '1');

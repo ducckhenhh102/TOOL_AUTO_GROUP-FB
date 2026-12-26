@@ -204,3 +204,116 @@ test('FacebookAdapter.scanJoinedGroups captures lazy-loaded virtualized lists, S
     server.close();
   }
 });
+
+test('FacebookAdapter.scanJoinedGroups excludes groups pending join approval in DOM and JSON while keeping joined groups', async () => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    const embeddedJson = {
+      require: [
+        {
+          viewer: {
+            pending_groups: {
+              edges: [
+                {
+                  node: {
+                    __typename: 'Group',
+                    id: '555001',
+                    name: 'Nhóm Chờ Duyệt Trong JSON Container',
+                    url: 'https://www.facebook.com/groups/555001/',
+                  },
+                },
+              ],
+            },
+            all_groups: [
+              // Same group as DOM pending card, WITHOUT viewer_join_state in JSON -> must still stay excluded!
+              { __typename: 'Group', id: '555002', name: 'Nhóm Có Nút Hủy Yêu Cầu', url: 'https://www.facebook.com/groups/555002/' },
+              { __typename: 'Group', id: '555003', name: 'Nhóm Trạng Thái REQUESTED', url: 'https://www.facebook.com/groups/555003/', viewer_join_state: 'REQUESTED' },
+              { __typename: 'Group', id: '555004', name: 'Nhóm Trạng Thái PENDING', url: 'https://www.facebook.com/groups/555004/', viewer_join_state: 'PENDING' },
+              { __typename: 'Group', id: '555005', name: 'Nhóm Không Phải Thành Viên', url: 'https://www.facebook.com/groups/555005/', is_viewer_member: false },
+              { __typename: 'Group', id: '555006', name: 'Nhóm Đang Có Yêu Cầu Chờ', url: 'https://www.facebook.com/groups/555006/', has_pending_join_request: true },
+              // Legitimate admin group that has member_requests from other people -> MUST be kept!
+              { __typename: 'Group', id: '555010', name: 'Nhóm Bạn Quản Lý Có Yêu Cầu Thành Viên', url: 'https://www.facebook.com/groups/555010/', viewer_join_state: 'ADMIN', member_requests: { count: 5 } },
+            ],
+          },
+        },
+      ],
+    };
+
+    res.end(`
+      <html><body>
+        <script type="application/json">${JSON.stringify(embeddedJson)}</script>
+        <div role="main">
+          <div>
+            <h2>Yêu cầu đang chờ (2)</h2>
+            <div>
+              <a href="/groups/pendingsection1/">Nhóm Trong Mục Yêu Cầu Đang Chờ 1</a>
+              <button type="button">Hủy yêu cầu</button>
+            </div>
+            <div>
+              <a href="/groups/pendingsection2/">Nhóm Trong Mục Yêu Cầu Đang Chờ 2</a>
+            </div>
+          </div>
+
+          <div>
+            <h2>Tất cả nhóm bạn đã tham gia (3)</h2>
+            <div>
+              <a href="/groups/555002/">Nhóm Có Nút Hủy Yêu Cầu</a>
+              <button type="button">Hủy yêu cầu</button>
+            </div>
+            <div>
+              <a href="/groups/pendingstatuscard/">Nhóm Hiện Dòng Đang Chờ Phê Duyệt</a>
+              <span>Đang chờ phê duyệt</span>
+            </div>
+            <div>
+              <a href="/groups/cancelreqen/">English Pending Group</a>
+              <div role="button">Cancel request</div>
+            </div>
+            <div>
+              <a href="/groups/joinedvalid1/">Chợ Rao Vặt Không Cần Duyệt Bài</a>
+              <a href="/groups/joinedvalid1/">Xem nhóm</a>
+            </div>
+            <div>
+              <a href="/groups/joinedvalid2/">Hội Xe Ghép Hà Nội</a>
+              <span>2 bài viết đang chờ duyệt</span>
+              <a href="/groups/joinedvalid2/">Xem nhóm</a>
+            </div>
+          </div>
+        </div>
+      </body></html>
+    `);
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-scan-pending-'));
+  const bm = new BrowserManager({ profilesDir: dir });
+  const adapter = new FacebookAdapter(bm);
+
+  try {
+    await bm.withAccountPage('acc1', { headless: true }, async (page) => {
+      const groups = await adapter.scanJoinedGroups(page, baseUrl);
+      const urls = new Set(groups.map((g) => g.url));
+
+      // Must KEEP legitimate joined/managed groups
+      assert.ok(urls.has('https://www.facebook.com/groups/joinedvalid1'), 'Must keep joined group with "duyệt bài" in name');
+      assert.ok(urls.has('https://www.facebook.com/groups/joinedvalid2'), 'Must keep joined group with pending posts text');
+      assert.ok(urls.has('https://www.facebook.com/groups/555010'), 'Must keep managed ADMIN group with member_requests');
+
+      // Must EXCLUDE all pending-join groups
+      assert.ok(!urls.has('https://www.facebook.com/groups/pendingsection1'), 'Must exclude group under Yêu cầu đang chờ');
+      assert.ok(!urls.has('https://www.facebook.com/groups/pendingsection2'), 'Must exclude 2nd group under Yêu cầu đang chờ');
+      assert.ok(!urls.has('https://www.facebook.com/groups/555001'), 'Must exclude group inside pending_groups JSON container');
+      assert.ok(!urls.has('https://www.facebook.com/groups/555002'), 'Must exclude group with Hủy yêu cầu button even when also in JSON');
+      assert.ok(!urls.has('https://www.facebook.com/groups/pendingstatuscard'), 'Must exclude group card with Đang chờ phê duyệt status');
+      assert.ok(!urls.has('https://www.facebook.com/groups/cancelreqen'), 'Must exclude group card with Cancel request button');
+      assert.ok(!urls.has('https://www.facebook.com/groups/555003'), 'Must exclude REQUESTED group from JSON');
+      assert.ok(!urls.has('https://www.facebook.com/groups/555004'), 'Must exclude PENDING group from JSON');
+      assert.ok(!urls.has('https://www.facebook.com/groups/555005'), 'Must exclude is_viewer_member:false group from JSON');
+      assert.ok(!urls.has('https://www.facebook.com/groups/555006'), 'Must exclude has_pending_join_request:true group from JSON');
+      assert.equal(groups.length, 3, `Expected exactly 3 joined groups, got ${groups.length}: ${JSON.stringify(groups)}`);
+    });
+  } finally {
+    await bm.closeAll();
+    server.close();
+  }
+});
