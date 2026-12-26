@@ -1043,7 +1043,7 @@ function renderGroups() {
       state.groups.length === 0
         ? 'Chưa có nhóm nào. Hãy bấm "Quét nhóm của nick này" hoặc dán link ở phía trên.'
         : 'Không tìm thấy nhóm nào khớp bộ lọc hiện tại.';
-    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${emptyMsg}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${emptyMsg}</td></tr>`;
     return;
   }
   tbody.innerHTML = filtered
@@ -1251,7 +1251,7 @@ function renderPosts() {
       state.posts.length === 0
         ? 'Chưa có bài viết nào được ghi nhận.'
         : 'Không có bài viết nào khớp bộ lọc đang chọn.';
-    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">${emptyMsg}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">${emptyMsg}</td></tr>`;
     return;
   }
   tbody.innerHTML = filtered
@@ -1268,7 +1268,7 @@ function renderPosts() {
               p.postUrl
                 ? `<a href="${safeHref(p.postUrl)}" target="_blank" rel="noopener noreferrer">Mở bài viết ↗</a>
                    <button type="button" class="mini-chip" data-url="${esc(p.postUrl)}" onclick="copyPostUrl(this.dataset.url)">Copy link</button>`
-                : '<span class="muted">Chưa có link công khai</span>'
+                : `<span class="muted">Chưa có link công khai</span>${p.status === 'PENDING_APPROVAL' ? ` <button type="button" class="mini-chip" data-id="${esc(p.id)}" onclick="promptApprovePost(this.dataset.id)">Nhập link</button>` : ''}`
             }
             ${p.approvedAt ? `<span class="approved-tag" title="Quản trị viên đã duyệt lúc ${esc(fmtTime(p.approvedAt))}">✓ QTV đã duyệt • ${esc(new Date(p.approvedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }))}</span>` : ''}
           </div>
@@ -1279,13 +1279,6 @@ function renderPosts() {
         <td><span class="metric-pill">${p.replyCount || 0}</span></td>
         <td><span class="metric-pill">${p.bumpCount || 0} / ${state.settings.maxBumpsPerPost || 1}</span></td>
         <td><span class="metric-pill">${p.crossCommentCount || 0} / ${state.settings.crossCommentMaxPerPost || 2}</span></td>
-        <td>
-          <div class="actions-row">
-            ${p.status === 'PENDING_APPROVAL' ? `<button class="btn btn-primary btn-sm" data-id="${esc(p.id)}" onclick="promptApprovePost(this.dataset.id)">Nhập link</button>` : ''}
-            ${p.status === 'STOPPED' ? `<button class="btn btn-outline btn-sm" data-id="${esc(p.id)}" data-status="TRACKED" onclick="togglePostStatus(this.dataset.id, this.dataset.status)">Theo dõi lại</button>` : ''}
-            <button class="btn btn-soft-danger btn-sm" data-id="${esc(p.id)}" onclick="deletePost(this.dataset.id)">Xóa</button>
-          </div>
-        </td>
       </tr>`;
     })
     .join('');
@@ -1361,7 +1354,7 @@ function renderComments() {
       allComments.length === 0
         ? 'Chưa có lịch sử bình luận nào được ghi nhận.'
         : 'Không có bình luận nào khớp bộ lọc đang chọn.';
-    tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${emptyMsg}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${emptyMsg}</td></tr>`;
     return;
   }
 
@@ -1399,9 +1392,6 @@ function renderComments() {
           ${c.hasImage ? '<span class="badge badge-muted" style="margin-top:4px;">📷 Có ảnh</span>' : ''}
         </td>
         <td class="post-time-cell" title="${esc(fmtTime(c.createdAt))}">${formatPostDateTimeHtml(c.createdAt)}</td>
-        <td>
-          <button class="btn btn-soft-danger btn-sm" data-id="${esc(c.id)}" onclick="deleteCommentRecord(this.dataset.id)">Xóa</button>
-        </td>
       </tr>`;
     })
     .join('');
