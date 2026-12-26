@@ -1925,6 +1925,37 @@ input:focus, select:focus, textarea:focus {
   font-size: 13px;
 }
 
+.date-filter-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.filter-date-input {
+  width: auto;
+  min-width: 138px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.post-time-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.post-time-clock {
+  font-weight: 700;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.post-time-date {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .table-toolbar {
   display: flex;
   justify-content: space-between;

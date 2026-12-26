@@ -344,13 +344,27 @@
                   <select id="posts-filter-account" class="filter-select" aria-label="Lọc bài viết theo tài khoản">
                     <option value="">Tất cả tài khoản</option>
                   </select>
-                  <span id="posts-count-hint" class="muted"></span>
+                  <div class="pill-tabs" id="posts-date-tabs" role="tablist" aria-label="Lọc nhanh theo ngày">
+                    <button type="button" class="pill-tab active" data-range="">Mọi ngày</button>
+                    <button type="button" class="pill-tab" data-range="today">Hôm nay</button>
+                    <button type="button" class="pill-tab" data-range="yesterday">Hôm qua</button>
+                    <button type="button" class="pill-tab" data-range="7d">7 ngày</button>
+                    <button type="button" class="pill-tab" data-range="month">Tháng này</button>
+                  </div>
+                  <div class="date-filter-pair">
+                    <input type="date" id="posts-filter-date" class="filter-date-input" title="Lọc theo ngày cụ thể" aria-label="Lọc theo ngày cụ thể" />
+                    <input type="month" id="posts-filter-month" class="filter-date-input" title="Lọc theo tháng" aria-label="Lọc theo tháng" />
+                    <button type="button" class="btn btn-outline btn-sm hidden" id="btn-clear-posts-date">Xóa lọc ngày</button>
+                  </div>
                 </div>
-                <div class="pill-tabs" id="posts-status-tabs" role="tablist" aria-label="Lọc trạng thái bài viết">
-                  <button type="button" class="pill-tab active" data-status="">Tất cả</button>
-                  <button type="button" class="pill-tab" data-status="TRACKED">Đang theo dõi</button>
-                  <button type="button" class="pill-tab" data-status="PENDING_APPROVAL">Chờ duyệt</button>
-                  <button type="button" class="pill-tab" data-status="STOPPED">Ngừng</button>
+                <div class="toolbar-controls">
+                  <span id="posts-count-hint" class="muted"></span>
+                  <div class="pill-tabs" id="posts-status-tabs" role="tablist" aria-label="Lọc trạng thái bài viết">
+                    <button type="button" class="pill-tab active" data-status="">Tất cả</button>
+                    <button type="button" class="pill-tab" data-status="TRACKED">Đang theo dõi</button>
+                    <button type="button" class="pill-tab" data-status="PENDING_APPROVAL">Chờ duyệt</button>
+                    <button type="button" class="pill-tab" data-status="STOPPED">Ngừng</button>
+                  </div>
                 </div>
               </div>
               <table class="table">
@@ -358,6 +372,7 @@
                   <tr>
                     <th>Nhóm &amp; Nội dung</th>
                     <th>Nick</th>
+                    <th>Ngày giờ đăng</th>
                     <th>Trạng thái</th>
                     <th>Trả lời</th>
                     <th>Kéo bài</th>

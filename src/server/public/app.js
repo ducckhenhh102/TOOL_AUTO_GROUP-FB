@@ -16,6 +16,9 @@ const filterState = {
   groupsQuery: '',
   posts: '',
   postsStatus: '',
+  postsDateRange: '',
+  postsDate: '',
+  postsMonth: '',
   logs: '',
   logLevel: '',
   templateType: 'all',
@@ -1154,14 +1157,77 @@ function renderTemplates() {
     .join('');
 }
 
+function toLocalDateStr(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatPostDateTimeHtml(ts) {
+  if (!ts) return '<span class="muted">—</span>';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '<span class="muted">—</span>';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const mon = String(d.getMonth() + 1).padStart(2, '0');
+  const yr = d.getFullYear();
+  return `<div class="post-time-clock">${hh}:${mm}</div><div class="post-time-date">${day}/${mon}/${yr}</div>`;
+}
+
+function matchesPostDateFilter(createdAt) {
+  const { postsDateRange, postsDate, postsMonth } = filterState;
+  if (!postsDateRange && !postsDate && !postsMonth) return true;
+  if (!createdAt) return false;
+  const dateStr = toLocalDateStr(createdAt);
+  if (!dateStr) return false;
+
+  if (postsDate) {
+    return dateStr === postsDate;
+  }
+  if (postsMonth) {
+    return dateStr.startsWith(`${postsMonth}-`);
+  }
+
+  const now = new Date();
+  const todayStr = toLocalDateStr(now.getTime());
+  if (postsDateRange === 'today') {
+    return dateStr === todayStr;
+  }
+  if (postsDateRange === 'yesterday') {
+    const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    return dateStr === toLocalDateStr(y.getTime());
+  }
+  if (postsDateRange === '7d') {
+    const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
+    return createdAt >= cutoff;
+  }
+  if (postsDateRange === 'month') {
+    return dateStr.slice(0, 7) === todayStr.slice(0, 7);
+  }
+  return true;
+}
+
 function renderPosts() {
   filterState.posts = populateAccountFilter('posts-filter-account', filterState.posts);
   const accMap = new Map(state.accounts.map((a) => [a.id, a.name]));
-  const filtered = state.posts.filter((p) => {
-    if (filterState.posts && p.accountId !== filterState.posts) return false;
-    if (filterState.postsStatus && p.status !== filterState.postsStatus) return false;
-    return true;
-  });
+  const clearDateBtn = document.getElementById('btn-clear-posts-date');
+  if (clearDateBtn) {
+    clearDateBtn.classList.toggle('hidden', !filterState.postsDate && !filterState.postsMonth);
+  }
+
+  const filtered = [...state.posts]
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .filter((p) => {
+      if (filterState.posts && p.accountId !== filterState.posts) return false;
+      if (filterState.postsStatus && p.status !== filterState.postsStatus) return false;
+      if (!matchesPostDateFilter(p.createdAt)) return false;
+      return true;
+    });
 
   const countHint = document.getElementById('posts-count-hint');
   if (countHint) {
@@ -1176,7 +1242,7 @@ function renderPosts() {
       state.posts.length === 0
         ? 'Chưa có bài viết nào được ghi nhận.'
         : 'Không có bài viết nào khớp bộ lọc đang chọn.';
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">${emptyMsg}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">${emptyMsg}</td></tr>`;
     return;
   }
   tbody.innerHTML = filtered
@@ -1200,6 +1266,7 @@ function renderPosts() {
           </div>
         </td>
         <td><span class="acc-pill">${esc(accName)}</span></td>
+        <td class="post-time-cell" title="${esc(fmtTime(p.createdAt))}">${formatPostDateTimeHtml(p.createdAt)}</td>
         <td><span class="badge ${cls}">${label}</span></td>
         <td><span class="metric-pill">${p.replyCount || 0}</span></td>
         <td><span class="metric-pill">${p.bumpCount || 0} / ${state.settings.maxBumpsPerPost || 1}</span></td>
@@ -1542,6 +1609,66 @@ if (postsStatusTabs) {
     if (!btn) return;
     filterState.postsStatus = btn.dataset.status || '';
     postsStatusTabs.querySelectorAll('.pill-tab').forEach((b) => b.classList.toggle('active', b === btn));
+    if (state) renderPosts();
+  });
+}
+
+const postsDateTabs = document.getElementById('posts-date-tabs');
+const postsDateInput = document.getElementById('posts-filter-date');
+const postsMonthInput = document.getElementById('posts-filter-month');
+const clearPostsDateBtn = document.getElementById('btn-clear-posts-date');
+
+function syncPostDateTabsUi(activeRange) {
+  if (!postsDateTabs) return;
+  postsDateTabs.querySelectorAll('.pill-tab').forEach((b) => {
+    b.classList.toggle('active', (b.dataset.range || '') === activeRange);
+  });
+}
+
+if (postsDateTabs) {
+  postsDateTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pill-tab');
+    if (!btn) return;
+    filterState.postsDateRange = btn.dataset.range || '';
+    filterState.postsDate = '';
+    filterState.postsMonth = '';
+    if (postsDateInput) postsDateInput.value = '';
+    if (postsMonthInput) postsMonthInput.value = '';
+    syncPostDateTabsUi(filterState.postsDateRange);
+    if (state) renderPosts();
+  });
+}
+
+if (postsDateInput) {
+  postsDateInput.addEventListener('change', (e) => {
+    filterState.postsDate = e.target.value || '';
+    filterState.postsMonth = '';
+    filterState.postsDateRange = '';
+    if (postsMonthInput) postsMonthInput.value = '';
+    syncPostDateTabsUi(filterState.postsDate ? '__custom__' : '');
+    if (state) renderPosts();
+  });
+}
+
+if (postsMonthInput) {
+  postsMonthInput.addEventListener('change', (e) => {
+    filterState.postsMonth = e.target.value || '';
+    filterState.postsDate = '';
+    filterState.postsDateRange = '';
+    if (postsDateInput) postsDateInput.value = '';
+    syncPostDateTabsUi(filterState.postsMonth ? '__custom__' : '');
+    if (state) renderPosts();
+  });
+}
+
+if (clearPostsDateBtn) {
+  clearPostsDateBtn.addEventListener('click', () => {
+    filterState.postsDate = '';
+    filterState.postsMonth = '';
+    filterState.postsDateRange = '';
+    if (postsDateInput) postsDateInput.value = '';
+    if (postsMonthInput) postsMonthInput.value = '';
+    syncPostDateTabsUi('');
     if (state) renderPosts();
   });
 }
