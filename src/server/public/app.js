@@ -1251,14 +1251,13 @@ function renderPosts() {
       state.posts.length === 0
         ? 'Chưa có bài viết nào được ghi nhận.'
         : 'Không có bài viết nào khớp bộ lọc đang chọn.';
-    tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">${emptyMsg}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">${emptyMsg}</td></tr>`;
     return;
   }
   tbody.innerHTML = filtered
     .map((p) => {
       const [label, cls] = POST_STATUS_LABELS[p.status] || ['Không rõ', 'badge-muted'];
       const accName = accMap.get(p.accountId) || 'Không rõ';
-      const nextStatus = p.status === 'STOPPED' ? 'TRACKED' : 'STOPPED';
       return `
       <tr>
         <td>
@@ -1281,12 +1280,9 @@ function renderPosts() {
         <td><span class="metric-pill">${p.bumpCount || 0} / ${state.settings.maxBumpsPerPost || 1}</span></td>
         <td><span class="metric-pill">${p.crossCommentCount || 0} / ${state.settings.crossCommentMaxPerPost || 2}</span></td>
         <td>
-          <button class="btn btn-outline btn-sm" data-id="${esc(p.id)}" data-next="${!p.bumpEnabled ? '1' : '0'}" onclick="togglePostBump(this.dataset.id, this.dataset.next === '1')">${p.bumpEnabled ? 'Đang bật' : 'Đã tắt'}</button>
-        </td>
-        <td>
           <div class="actions-row">
             ${p.status === 'PENDING_APPROVAL' ? `<button class="btn btn-primary btn-sm" data-id="${esc(p.id)}" onclick="promptApprovePost(this.dataset.id)">Nhập link</button>` : ''}
-            <button class="btn btn-outline btn-sm" data-id="${esc(p.id)}" data-status="${esc(nextStatus)}" onclick="togglePostStatus(this.dataset.id, this.dataset.status)">${p.status === 'STOPPED' ? 'Theo dõi lại' : 'Ngừng'}</button>
+            ${p.status === 'STOPPED' ? `<button class="btn btn-outline btn-sm" data-id="${esc(p.id)}" data-status="TRACKED" onclick="togglePostStatus(this.dataset.id, this.dataset.status)">Theo dõi lại</button>` : ''}
             <button class="btn btn-soft-danger btn-sm" data-id="${esc(p.id)}" onclick="deletePost(this.dataset.id)">Xóa</button>
           </div>
         </td>
