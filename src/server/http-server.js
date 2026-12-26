@@ -589,7 +589,8 @@ export function createHttpServer({
         return sendJson(res, 202, { ok: true });
       }
       if (method === 'POST' && pathname === '/api/actions/cross-comment-now') {
-        workflows.runCrossComment({ manual: true }).catch(() => {});
+        const body = await readBody(req).catch(() => ({}));
+        workflows.runCrossComment({ manual: true, targetDate: body.targetDate || '' }).catch(() => {});
         return sendJson(res, 202, { ok: true });
       }
 

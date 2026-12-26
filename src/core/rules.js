@@ -1,4 +1,4 @@
-import { buildCommentFingerprint, normalizeGroupUrl, normalizeProfileUrl, normalizeText } from './normalize.js';
+import { buildCommentFingerprint, getLocalDateKey, normalizeGroupUrl, normalizeProfileUrl, normalizeText } from './normalize.js';
 
 const OTHER_POST_RE =
   /cũng đã bình luận|đã trả lời bình luận|đã nêu bật|đã nhắc đến bạn|thước phim|từ chối bài viết|also commented|replied to a comment|mentioned you|highlighted a comment/i;
@@ -304,7 +304,8 @@ export function selectCrossCommentCandidatesForAccount(
   dateKey,
   crossCommentKeys,
   nowMs,
-  settings
+  settings,
+  { targetDate = '' } = {}
 ) {
   const windowMs = (settings?.crossCommentWindowHours ?? 120) * 3600_000;
   const delayMs = Math.max(0, settings?.crossCommentDelayMinutes ?? 10) * 60_000;
@@ -317,6 +318,12 @@ export function selectCrossCommentCandidatesForAccount(
     if ((p.crossCommentCount || 0) >= maxPerPost) return false;
     if (crossCommentKeys?.has(`${p.id}:${commenterAccountId}:${dateKey}`)) return false;
     if (crossCommentKeys?.has(`post:${p.id}:${dateKey}`)) return false;
+
+    if (targetDate) {
+      const postDate = p.createdAt ? getLocalDateKey(new Date(p.createdAt)) : '';
+      return postDate === targetDate;
+    }
+
     const ageMs = nowMs - (p.createdAt || 0);
     if (ageMs < delayMs || ageMs > windowMs) return false;
     return true;

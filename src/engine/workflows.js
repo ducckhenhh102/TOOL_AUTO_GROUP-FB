@@ -927,13 +927,16 @@ export class WorkflowRunner {
     return summary;
   }
 
-  async runCrossComment({ manual = false, slot = null } = {}) {
+  async runCrossComment({ manual = false, slot = null, targetDate = '' } = {}) {
     const settings = this.store.getSettings();
     if (!manual && !settings.crossCommentEnabled) {
       return { commented: 0 };
     }
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
+    const cleanTargetDate = /^\d{4}-\d{2}-\d{2}$/.test(String(targetDate || '').trim())
+      ? String(targetDate).trim()
+      : '';
     const activeAccounts = this._activeAccounts();
     const summary = { commented: 0 };
 
@@ -966,7 +969,7 @@ export class WorkflowRunner {
         this.queue.enqueue(commenter.id, {
           kind: 'crossComment',
           priority: PRIORITY.BUMP,
-          label: 'Bình luận chéo bài nick khác',
+          label: cleanTargetDate ? `Bình luận chéo ngày ${cleanTargetDate}` : 'Bình luận chéo bài nick khác',
           run: async () => {
             const commenterGroupUrls = new Set(
               this.store
@@ -982,14 +985,17 @@ export class WorkflowRunner {
               dateKey,
               this.store.getCrossCommentKeys(),
               nowMs,
-              crossRules
+              crossRules,
+              { targetDate: cleanTargetDate }
             );
             if (candidates.length === 0) {
               this.store.addLog({
                 level: 'info',
                 accountId: commenter.id,
                 flow: 'cross',
-                message: `Không có bài viết nào của nick khác đủ điều kiện để "${commenter.name}" bình luận chéo.`,
+                message: cleanTargetDate
+                  ? `Không có bài viết nào của nick khác trong ngày ${cleanTargetDate} để "${commenter.name}" bình luận chéo.`
+                  : `Không có bài viết nào của nick khác đủ điều kiện để "${commenter.name}" bình luận chéo.`,
               });
               return;
             }
@@ -1026,34 +1032,6 @@ export class WorkflowRunner {
                 this._inFlightCrossPostIds.add(post.id);
                 let ok = false;
                 try {
-                  const ownership = await this._verifyOwnPostOnPage(page, postOwner, post.postUrl, {
-                    expectedSnippet: post.contentSnippet || '',
-                  });
-                  if (!ownership.allowed) {
-                    if (ownership.status === 'mismatch') {
-                      this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
-                      const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
-                      this.store.addLog({
-                        level: 'warn',
-                        accountId: commenter.id,
-                        flow: 'cross',
-                        message: `Chặn bình luận chéo: bài tại "${post.groupName}" là của "${otherAuthor}", không phải của "${postOwner.name}".`,
-                      });
-                    } else {
-                      const meta = ownership.postAuthor || {};
-                      const reasonDetail = meta.isUnavailable
-                        ? 'Facebook báo nội dung không hiển thị / cần duyệt hoặc chưa vào nhóm'
-                        : `không thấy tên tác giả (thấy nội dung: ${meta.hasSnippetInPost ? 'có' : 'không'}, ô bình luận: ${meta.hasCommentBox ? 'có' : 'không'})`;
-                      this.store.addLog({
-                        level: 'info',
-                        accountId: commenter.id,
-                        flow: 'cross',
-                        message: `Bỏ qua bình luận chéo bài tại "${post.groupName}" cho "${commenter.name}": ${reasonDetail}.`,
-                      });
-                    }
-                    continue;
-                  }
-
                   const activePool = this.store.listTemplates('cross').filter((t) => t.enabled !== false).length > 0 ? 'cross' : 'bump';
                   const picked = pickTemplate(
                     this.store.listTemplates(activePool),
@@ -1064,11 +1042,11 @@ export class WorkflowRunner {
                   this.store.markTemplateUsed(activePool, picked.id);
                   const imagePaths = await this._resolveTemplateImages(picked.images, { single: true });
 
+                  // Open the saved post link directly from "Bài đã đăng" and comment (no brittle DOM author scrape)
                   ok = await this.adapter.bumpPost(page, post.postUrl, picked.renderedText, {
                     imagePaths,
-                    alreadyOnPage: ownership.navigated,
-                    ownerAccount: postOwner,
-                    expectedSnippet: post.contentSnippet || '',
+                    alreadyOnPage: false,
+                    ownerAccount: null,
                   });
                   if (ok) {
                     this.store.markCrossCommented(post.id, commenter.id, dateKey);
@@ -1082,14 +1060,14 @@ export class WorkflowRunner {
                       level: 'info',
                       accountId: commenter.id,
                       flow: 'cross',
-                      message: `🤝 "${commenter.name}" đã bình luận chéo bài của "${postOwner.name}" tại "${post.groupName || post.postUrl}"${slot ? ` (khung ${slot})` : ''}.`,
+                      message: `🤝 "${commenter.name}" đã bình luận chéo bài của "${postOwner.name}" tại "${post.groupName || post.postUrl}"${slot ? ` (khung ${slot})` : cleanTargetDate ? ` (ngày ${cleanTargetDate})` : ''}.`,
                     });
                   } else {
                     this.store.addLog({
                       level: 'warn',
                       accountId: commenter.id,
                       flow: 'cross',
-                      message: `Nick "${commenter.name}" không thấy ô bình luận trên bài tại "${post.groupName || post.postUrl}" (có thể chưa vào nhóm hoặc bài đã khóa bình luận).`,
+                      message: `Nick "${commenter.name}" không thấy ô bình luận trên bài tại "${post.groupName || post.postUrl}" (có thể chưa vào nhóm kín hoặc bài đã khóa bình luận).`,
                     });
                   }
                 } finally {

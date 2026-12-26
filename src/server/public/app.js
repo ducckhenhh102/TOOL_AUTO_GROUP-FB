@@ -2045,8 +2045,25 @@ document.getElementById('btn-bump-now').onclick = async () => {
   showToast('Đã đưa lệnh bình luận lại bài viết vào hàng đợi');
 };
 document.getElementById('btn-cross-comment-now')?.addEventListener('click', async () => {
-  await api('/api/actions/cross-comment-now', 'POST');
+  await api('/api/actions/cross-comment-now', 'POST', {});
   showToast('Đã đưa lệnh bình luận chéo giữa các nick vào hàng đợi');
+});
+document.getElementById('btn-posts-cross-now')?.addEventListener('click', async () => {
+  let targetDate = '';
+  if (filterState.postsDate) {
+    targetDate = filterState.postsDate;
+  } else if (filterState.postsDateRange === 'today') {
+    targetDate = toLocalDateStr(Date.now());
+  } else if (filterState.postsDateRange === 'yesterday') {
+    const now = new Date();
+    targetDate = toLocalDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime());
+  }
+  await api('/api/actions/cross-comment-now', 'POST', targetDate ? { targetDate } : {});
+  showToast(
+    targetDate
+      ? `Đã đưa lệnh cmt chéo cho các bài ngày ${targetDate.split('-').reverse().join('/')} vào hàng đợi`
+      : 'Đã đưa lệnh bình luận chéo giữa các nick vào hàng đợi'
+  );
 });
 
 document.getElementById('form-add-account').onsubmit = async (e) => {

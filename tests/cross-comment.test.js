@@ -84,13 +84,8 @@ test('runCrossComment lets sibling accounts cross-comment each other posts, fall
 
   const actions = [];
   const adapter = {
-    verifyPostAuthoredBy: async (_page, ownerAcc) => ({
-      allowed: true,
-      status: 'match',
-      postAuthor: { authorName: ownerAcc.fbProfileName },
-    }),
     bumpPost: async (page, postUrl, text, opts) => {
-      actions.push({ commenterId: page.accountId, postUrl, text, ownerId: opts.ownerAccount?.id });
+      actions.push({ commenterId: page.accountId, postUrl, text, ownerAccount: opts.ownerAccount });
       return true;
     },
   };
@@ -109,7 +104,9 @@ test('runCrossComment lets sibling accounts cross-comment each other posts, fall
   assert.equal(res.commented, 2, 'Exactly 2 eligible posts should each get 1 cross-comment today (never 2 siblings on same post same day)');
 
   for (const act of actions) {
-    assert.notEqual(act.commenterId, act.ownerId, 'Account must NEVER cross-comment its own post');
+    const ownerPost = store.listPosts().find((p) => p.postUrl === act.postUrl);
+    assert.notEqual(act.commenterId, ownerPost.accountId, 'Account must NEVER cross-comment its own post');
+    assert.equal(act.ownerAccount, null, 'Uses saved postUrl directly from Bài đã đăng without brittle DOM author scrape');
     assert.equal(act.text, 'Up phụ bài ạ', 'Must fall back to bump template when no cross template exists');
   }
   const commentedUrls = new Set(actions.map((a) => a.postUrl));
@@ -130,65 +127,61 @@ test('runCrossComment lets sibling accounts cross-comment each other posts, fall
   assert.equal(freshUpdated.crossCommentCount, 1);
 });
 
-test('runCrossComment skips inaccessible private group without stopping owner post, but stops mismatched stranger post', async () => {
+test('runCrossComment supports targetDate day-by-day filtering and gracefully skips when comment box is unavailable', async () => {
   const { store, browserManager, queue } = await setupCrossEnv();
   store.addTemplate({ type: 'cross', text: 'Up phụ!' });
 
   const nowMs = new Date(2026, 11, 27, 15, 0, 0).getTime();
-  const pPrivate = store.addPost({
+  const yesterdayMs = new Date(2026, 11, 26, 10, 0, 0).getTime();
+
+  const pYesterday = store.addPost({
     accountId: 'a1',
-    groupName: 'Nhóm Kín',
-    postUrl: 'https://www.facebook.com/groups/kin/posts/5001',
+    groupName: 'Nhóm Hôm Qua',
+    postUrl: 'https://www.facebook.com/groups/hq/posts/6001',
+    status: 'TRACKED',
+    createdAt: yesterdayMs,
+  });
+  const pToday = store.addPost({
+    accountId: 'a1',
+    groupName: 'Nhóm Hôm Nay',
+    postUrl: 'https://www.facebook.com/groups/hn/posts/6002',
     status: 'TRACKED',
     createdAt: nowMs - 3600_000,
   });
-  const pStranger = store.addPost({
-    accountId: 'a1',
-    groupName: 'Nhóm Lẫn Bài Người Khác',
-    postUrl: 'https://www.facebook.com/groups/stranger/posts/5002',
+  const pNoBox = store.addPost({
+    accountId: 'a2',
+    groupName: 'Nhóm Kín Không Thấy Ô Cmt',
+    postUrl: 'https://www.facebook.com/groups/kin/posts/6003',
     status: 'TRACKED',
-    createdAt: nowMs - 3600_000,
+    createdAt: yesterdayMs,
   });
 
-  let bumpCalled = 0;
+  const commentedUrls = [];
   const adapter = {
-    verifyPostAuthoredBy: async (page, _ownerAcc) => {
-      // Simulate unknown (private group inaccessible to sibling) vs mismatch (stranger post)
-      if (page._lastUrl === pPrivate.postUrl) {
-        return { allowed: false, status: 'unknown', postAuthor: { authorName: '' } };
-      }
-      return { allowed: false, status: 'mismatch', postAuthor: { authorName: 'Người Lạ' } };
-    },
-    bumpPost: async () => {
-      bumpCalled += 1;
+    bumpPost: async (_page, postUrl) => {
+      if (postUrl === pNoBox.postUrl) return false;
+      commentedUrls.push(postUrl);
       return true;
     },
   };
-  const bmWithUrl = {
-    isManualLoginActive: () => false,
-    withAccountPage: async (accountId, _opts, fn) => {
-      const p = { accountId, _lastUrl: '', goto: async (u) => { p._lastUrl = u; } };
-      return fn(p);
-    },
-  };
-  const q2 = new AccountQueueManager({ store, browserManager: bmWithUrl });
   const wf = new WorkflowRunner({
     store,
-    browserManager: bmWithUrl,
+    browserManager,
     adapter,
-    queue: q2,
+    queue,
     sleep: async () => {},
     now: () => nowMs,
   });
 
-  const res = await wf.runCrossComment({ manual: true });
-  assert.equal(res.commented, 0);
-  assert.equal(bumpCalled, 0);
+  // Target ONLY yesterday (2026-12-26) -> should comment pYesterday, skip pToday, gracefully skip pNoBox without stopping it
+  const res = await wf.runCrossComment({ manual: true, targetDate: '2026-12-26' });
+  assert.equal(res.commented, 1);
+  assert.deepEqual(commentedUrls, [pYesterday.postUrl]);
 
-  const afterPrivate = store.listPosts().find((p) => p.id === pPrivate.id);
-  const afterStranger = store.listPosts().find((p) => p.id === pStranger.id);
-  assert.equal(afterPrivate.status, 'TRACKED', 'Inaccessible private group must NOT stop owner post');
-  assert.equal(afterStranger.status, 'STOPPED', 'Confirmed stranger post mismatch MUST be stopped');
+  const afterNoBox = store.listPosts().find((p) => p.id === pNoBox.id);
+  assert.equal(afterNoBox.status, 'TRACKED', 'Missing comment box must NOT stop owner post');
+  const afterToday = store.listPosts().find((p) => p.id === pToday.id);
+  assert.equal(afterToday.crossCommentCount, 0, 'Posts from other dates must NOT be touched when targetDate is specified');
 });
 
 test('Scheduler triggers runCrossComment on its own dailyCrossCommentSlots and HTTP API exposes POST /api/actions/cross-comment-now', async () => {
