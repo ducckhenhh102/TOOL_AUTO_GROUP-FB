@@ -1,5 +1,5 @@
 import { normalizeGroupUrl, normalizeProfileUrl, normalizeText } from '../core/normalize.js';
-import { isOwnPostCommentNotification, isPostApprovalNotification, isPostAuthoredByAccount } from '../core/rules.js';
+import { isOwnPostCommentNotification, isPostApprovalNotification, isPostAuthoredByAccount, cleanApprovedPostUrl } from '../core/rules.js';
 import { CheckpointError } from './browser-manager.js';
 import { FB_SELECTORS } from './selectors.js';
 
@@ -398,35 +398,164 @@ export class FacebookAdapter {
   }
 
   async postDiscussionToGroup(page, groupUrl, text, { imagePaths = [], authorName = '', authorUrl = '' } = {}) {
-    const groupSlug = (normalizeGroupUrl(groupUrl) || groupUrl).split('/groups/')[1] || '';
+    const groupSlug = (normalizeGroupUrl(groupUrl) || groupUrl).split('/groups/')[1]?.replace(/\/+$/, '') || '';
+    const validGroupSlugs = new Set(groupSlug ? [groupSlug.toLowerCase()] : []);
     let capturedPostUrl = '';
     let preExistingPostIds = new Set();
+    const pendingGraphqlParses = new Set();
+
     const extractPidFromStr = (str) => {
-      const m = String(str || '').match(/\/(?:posts|permalink)\/(\d+)/i);
-      return m ? m[1] : '';
+      const s = String(str || '');
+      const pathM = s.match(/\/(?:posts|permalink)\/(\d+)/i);
+      if (pathM) return pathM[1];
+      const paramM = s.match(/[?&](?:multi_permalinks|post_id|story_fbid)=(\d+)/i);
+      return paramM ? paramM[1] : '';
     };
-    const onResponse = async (res) => {
+
+    const cleanCapturedUrl = (rawHref, baseHref = 'https://www.facebook.com') => {
+      const s = String(rawHref || '').trim();
+      if (!s || /comment_id=/i.test(s)) return '';
+      let resolved;
       try {
-        const u = res.url();
-        if (u.includes('/api/graphql') && res.status() === 200) {
-          const body = await res.text();
-          const match = body.match(/"permalink_url"\s*:\s*"([^"]+)"/);
-          if (match && match[1]) {
-            const candidate = match[1].replace(/\\\//g, '/');
-            const pid = extractPidFromStr(candidate);
-            if ((!groupSlug || candidate.includes(groupSlug)) && (!pid || !preExistingPostIds.has(pid))) {
-              capturedPostUrl = candidate;
-            }
+        resolved = new URL(s, baseHref);
+      } catch {
+        return '';
+      }
+      const host = resolved.hostname.toLowerCase();
+      const pid = extractPidFromStr(resolved.toString());
+      if (!pid) return '';
+      if (host === '127.0.0.1' || host === 'localhost') {
+        const grpMatch = resolved.pathname.match(/^\/groups\/([^/]+)/i);
+        const seg = grpMatch?.[1] || groupSlug;
+        return seg ? `${resolved.origin}/groups/${seg}/posts/${pid}` : `${resolved.origin}${resolved.pathname}`;
+      }
+      return cleanApprovedPostUrl(resolved.toString());
+    };
+
+    const matchesValidGroup = (candidateUrl) => {
+      if (validGroupSlugs.size === 0) return true;
+      const m = String(candidateUrl || '').match(/\/groups\/([^/?#]+)/i);
+      if (!m || !m[1]) return false;
+      return validGroupSlugs.has(m[1].toLowerCase());
+    };
+
+    const acceptPostUrlCandidate = (rawUrl, baseHref = 'https://www.facebook.com') => {
+      if (capturedPostUrl) return;
+      const cleaned = cleanCapturedUrl(rawUrl, baseHref);
+      if (!cleaned) return;
+      const pid = extractPidFromStr(cleaned);
+      if (pid && preExistingPostIds.has(pid)) return;
+      if (!matchesValidGroup(cleaned)) return;
+      capturedPostUrl = cleaned;
+    };
+
+    const extractFromStoryCreateJson = (node, depth = 0, seen = new WeakSet(), inCreationBranch = false) => {
+      if (!node || typeof node !== 'object' || depth > 18 || capturedPostUrl) return;
+      if (seen.has(node)) return;
+      seen.add(node);
+
+      if (Array.isArray(node)) {
+        for (const el of node) extractFromStoryCreateJson(el, depth + 1, seen, inCreationBranch);
+        return;
+      }
+
+      if (inCreationBranch) {
+        const directUrl = node.permalink_url || node.url || node.feedback?.url || '';
+        if (typeof directUrl === 'string' && directUrl.includes('/groups/')) {
+          acceptPostUrlCandidate(directUrl);
+          if (capturedPostUrl) return;
+        }
+        const rawPid = node.post_id || node.legacy_story_api_id || '';
+        if (/^\d{6,}$/.test(String(rawPid)) && !preExistingPostIds.has(String(rawPid))) {
+          const preferredGroup = groupSlug || [...validGroupSlugs][0] || '';
+          if (preferredGroup) {
+            const origin = isLocalFixture(page) ? new URL(page.url()).origin : 'https://www.facebook.com';
+            acceptPostUrlCandidate(`${origin}/groups/${preferredGroup}/posts/${rawPid}`, origin);
+            if (capturedPostUrl) return;
           }
         }
-      } catch {
-        // ignore non-text responses
       }
+
+      for (const [k, v] of Object.entries(node)) {
+        if (!v || typeof v !== 'object') continue;
+        const isCreateKey = /^(?:story_create|composer_story_create|group_composer_story_create|creation_story|story|node)$/i.test(k);
+        extractFromStoryCreateJson(v, depth + 1, seen, inCreationBranch || isCreateKey);
+        if (capturedPostUrl) return;
+      }
+    };
+
+    const onResponse = (res) => {
+      const u = res.url();
+      if (!u.includes('/api/graphql') || res.status() !== 200) return;
+      const p = (async () => {
+        try {
+          const body = await res.text();
+          if (!body) return;
+          // 1. Prefer structured story_create / creation_story JSON payloads
+          if (body.includes('story_create') || body.includes('creation_story') || body.includes('permalink_url')) {
+            const cleaned = body.replace(/^for\s*\(;;\);\s*/, '');
+            for (const line of cleaned.split(/\r?\n/)) {
+              const trimmed = line.trim();
+              if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) continue;
+              try {
+                const parsed = JSON.parse(trimmed);
+                if (trimmed.includes('story_create') || trimmed.includes('creation_story')) {
+                  extractFromStoryCreateJson(parsed, 0, new WeakSet(), false);
+                }
+              } catch {
+                // ignore partial/non-JSON line
+              }
+              if (capturedPostUrl) return;
+            }
+          }
+          // 2. Fallback: scan all permalink_url and group post URL occurrences
+          const urlMatches = [
+            ...body.matchAll(/"permalink_url"\s*:\s*"([^"]+)"/g),
+            ...body.matchAll(/"url"\s*:\s*"(https?:\\\/\\\/[^"]*\\\/groups\\\/[^"]*\\\/(?:posts|permalink)\\\/\d+[^"]*)"/g),
+          ];
+          for (const m of urlMatches) {
+            if (!m[1]) continue;
+            const candidate = m[1].replace(/\\\//g, '/');
+            acceptPostUrlCandidate(candidate);
+            if (capturedPostUrl) return;
+          }
+        } catch {
+          // ignore non-text or aborted responses
+        }
+      })();
+      pendingGraphqlParses.add(p);
+      p.finally(() => pendingGraphqlParses.delete(p));
     };
     try {
       await page.goto(groupUrl, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(500);
       await assertAuthenticated(page);
+
+      // Collect both vanity slug and numeric group ID from current page so vanity<->numeric links both match
+      const detectedGroupIds = await page
+        .evaluate(() => {
+          const ids = new Set();
+          const pathM = location.pathname.match(/^\/groups\/([^/?#]+)/i);
+          if (pathM?.[1]) ids.add(pathM[1].toLowerCase());
+          const canon = document.querySelector('link[rel="canonical"]')?.getAttribute('href') || '';
+          const canonM = canon.match(/\/groups\/([^/?#]+)/i);
+          if (canonM?.[1]) ids.add(canonM[1].toLowerCase());
+          const iosUrl = document.querySelector('meta[property="al:ios:url"], meta[property="al:android:url"]')?.getAttribute('content') || '';
+          const appM = iosUrl.match(/group\/(\d+)/i);
+          if (appM?.[1]) ids.add(appM[1].toLowerCase());
+          for (const s of Array.from(document.querySelectorAll('script[type="application/json"]')).slice(0, 25)) {
+            const txt = s.textContent || '';
+            const gm = txt.match(/"groupID"\s*:\s*"(\d+)"/) || txt.match(/"group_id"\s*:\s*"(\d+)"/);
+            if (gm?.[1]) {
+              ids.add(gm[1].toLowerCase());
+              break;
+            }
+          }
+          return [...ids];
+        })
+        .catch(() => []);
+      for (const gid of detectedGroupIds) validGroupSlugs.add(gid);
+
       await humanPause(page, 1500, 3200);
       await humanScroll(page);
 
@@ -500,15 +629,28 @@ export class FacebookAdapter {
       }
       // Snapshot existing post links BEFORE submitting so we NEVER capture a stranger's pinned/top post
       const existingHrefs = await page
-        .evaluate(() => Array.from(document.querySelectorAll('a[href*="/posts/"], a[href*="permalink"]')).map((a) => a.getAttribute('href') || ''))
+        .evaluate(() =>
+          Array.from(document.querySelectorAll('a[href*="/posts/"], a[href*="permalink"], a[href*="multi_permalinks="]')).map(
+            (a) => a.getAttribute('href') || ''
+          )
+        )
         .catch(() => []);
       preExistingPostIds = new Set(existingHrefs.map((h) => extractPidFromStr(h)).filter(Boolean));
       const preExistingHrefSet = new Set(existingHrefs.map((h) => h.split('?')[0]));
 
       page.on('response', onResponse);
       await submitBtn.click();
-      await page.waitForTimeout(1200);
-      await humanPause(page, 2500, 4500);
+
+      const local = isLocalFixture(page);
+      if (dialogScope) {
+        await dialogScope.waitFor({ state: 'hidden', timeout: local ? 1200 : 8000 }).catch(() => {});
+      }
+      await page.waitForTimeout(local ? 400 : 1400);
+      await humanPause(page, 2000, 3800);
+
+      if (pendingGraphqlParses.size > 0) {
+        await Promise.race([Promise.all([...pendingGraphqlParses]), page.waitForTimeout(1500)]).catch(() => {});
+      }
 
       const bodyText = await page.locator('body').innerText().catch(() => '');
       if (FB_SELECTORS.pendingApprovalRe.test(bodyText)) {
@@ -522,48 +664,90 @@ export class FacebookAdapter {
         const textSnippet = normalizeText(text).slice(0, 28);
         const normAuthorName = normalizeText(authorName);
         const normAuthorUrl = (normalizeProfileUrl(authorUrl || '') || '').toLowerCase();
-        const foundHref = await page.evaluate(
-          ({ slug, oldIds, oldHrefs, snippet, aName, aUrl }) => {
-            const oldIdSet = new Set(oldIds);
-            const oldHrefSet = new Set(oldHrefs);
-            const links = Array.from(document.querySelectorAll('a[href*="/posts/"], a[href*="permalink"]'));
-            for (const a of links) {
-              const href = a.getAttribute('href') || '';
-              if (!href) continue;
-              if (slug && !href.includes(slug)) continue;
-              const cleanHref = href.split('?')[0];
-              const m = href.match(/\/(?:posts|permalink)\/(\d+)/i);
-              const pid = m ? m[1] : '';
-              if ((pid && oldIdSet.has(pid)) || oldHrefSet.has(cleanHref)) continue;
+        const maxDomAttempts = local ? 1 : 3;
 
-              // Newly appeared post link! Verify its enclosing article matches our text or author
-              const card = a.closest('article, [role="article"]') || a.parentElement;
-              const cardText = (card?.innerText || '').trim().replace(/\s+/g, ' ').toLowerCase();
-              const hasTextMatch = Boolean(snippet && cardText.includes(snippet));
-              const hasAuthorNameMatch = Boolean(aName && cardText.includes(aName));
-              const hasAuthorUrlMatch = Boolean(
-                aUrl &&
-                  card &&
-                  Array.from(card.querySelectorAll('a[href]')).some((l) => (l.getAttribute('href') || '').toLowerCase().includes(aUrl))
-              );
-              const hasNoVerificationHint = !snippet && !aName && !aUrl;
-              if (hasTextMatch || hasAuthorNameMatch || hasAuthorUrlMatch || hasNoVerificationHint) {
-                return href;
-              }
-            }
-            return '';
-          },
-          {
-            slug: groupSlug,
-            oldIds: [...preExistingPostIds],
-            oldHrefs: [...preExistingHrefSet],
-            snippet: textSnippet,
-            aName: normAuthorName,
-            aUrl: normAuthorUrl,
+        for (let attempt = 0; attempt < maxDomAttempts && !capturedPostUrl; attempt++) {
+          if (attempt > 0) {
+            await page.waitForTimeout(1200);
           }
-        );
-        if (foundHref) {
-          capturedPostUrl = new URL(foundHref, page.url()).toString();
+
+          // Hydrate lazy timestamp links (`href="#"` -> `/groups/.../posts/<id>/`) inside newly published matching article
+          if (!local) {
+            const tsIndex = await page
+              .evaluate(
+                ({ snippet, aName }) => {
+                  const articles = Array.from(document.querySelectorAll('[role="article"], article')).slice(0, 8);
+                  for (let i = 0; i < articles.length; i++) {
+                    const art = articles[i];
+                    const t = (art.innerText || '').trim().replace(/\s+/g, ' ').toLowerCase();
+                    if ((snippet && t.includes(snippet)) || (aName && t.includes(aName) && /(vừa xong|just now|1 phút|1m)/i.test(t))) {
+                      const tsLink = Array.from(art.querySelectorAll('a[href]')).find((a) =>
+                        /^(vừa xong|just now|1 phút|1m|vài giây)$/i.test((a.innerText || a.getAttribute('aria-label') || '').trim())
+                      );
+                      if (tsLink) {
+                        tsLink.setAttribute('data-fb-auto-ts', '1');
+                        return true;
+                      }
+                    }
+                  }
+                  return false;
+                },
+                { snippet: textSnippet, aName: normAuthorName }
+              )
+              .catch(() => false);
+            if (tsIndex) {
+              await page.locator('a[data-fb-auto-ts="1"]').first().hover({ timeout: 1000 }).catch(() => {});
+              await page.waitForTimeout(300);
+            }
+          }
+
+          const foundHref = await page.evaluate(
+            ({ slugs, oldIds, oldHrefs, snippet, aName, aUrl }) => {
+              const slugSet = new Set(slugs);
+              const oldIdSet = new Set(oldIds);
+              const oldHrefSet = new Set(oldHrefs);
+              const links = Array.from(
+                document.querySelectorAll('a[href*="/posts/"], a[href*="permalink"], a[href*="multi_permalinks="]')
+              );
+              for (const a of links) {
+                const href = a.getAttribute('href') || '';
+                if (!href || /comment_id=/i.test(href)) continue;
+                const grpM = href.match(/\/groups\/([^/?#]+)/i);
+                if (slugSet.size > 0 && grpM?.[1] && !slugSet.has(grpM[1].toLowerCase())) continue;
+                const cleanHref = href.split('?')[0];
+                const m = href.match(/\/(?:posts|permalink)\/(\d+)/i) || href.match(/[?&](?:multi_permalinks|post_id)=(\d+)/i);
+                const pid = m ? m[1] : '';
+                if ((pid && oldIdSet.has(pid)) || (oldHrefSet.has(cleanHref) && !href.includes('multi_permalinks='))) continue;
+
+                // Newly appeared post link! Verify its enclosing article matches our text or author
+                const card = a.closest('article, [role="article"]') || a.parentElement;
+                const cardText = (card?.innerText || '').trim().replace(/\s+/g, ' ').toLowerCase();
+                const hasTextMatch = Boolean(snippet && cardText.includes(snippet));
+                const hasAuthorNameMatch = Boolean(aName && cardText.includes(aName));
+                const hasAuthorUrlMatch = Boolean(
+                  aUrl &&
+                    card &&
+                    Array.from(card.querySelectorAll('a[href]')).some((l) => (l.getAttribute('href') || '').toLowerCase().includes(aUrl))
+                );
+                const hasNoVerificationHint = !snippet && !aName && !aUrl;
+                if (hasTextMatch || hasAuthorNameMatch || hasAuthorUrlMatch || hasNoVerificationHint) {
+                  return href;
+                }
+              }
+              return '';
+            },
+            {
+              slugs: [...validGroupSlugs],
+              oldIds: [...preExistingPostIds],
+              oldHrefs: [...preExistingHrefSet],
+              snippet: textSnippet,
+              aName: normAuthorName,
+              aUrl: normAuthorUrl,
+            }
+          );
+          if (foundHref) {
+            acceptPostUrlCandidate(foundHref, page.url());
+          }
         }
       }
 

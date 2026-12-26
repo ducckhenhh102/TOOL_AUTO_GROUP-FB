@@ -1185,7 +1185,12 @@ function renderPosts() {
           <strong>${esc(p.groupName || 'Nhóm Facebook')}</strong>
           <div class="muted">${esc(p.contentSnippet || '')}</div>
           <div class="post-links-row">
-            ${p.postUrl ? `<a href="${safeHref(p.postUrl)}" target="_blank" rel="noopener noreferrer">Mở bài viết ↗</a>` : '<span class="muted">Chưa có link công khai</span>'}
+            ${
+              p.postUrl
+                ? `<a href="${safeHref(p.postUrl)}" target="_blank" rel="noopener noreferrer">Mở bài viết ↗</a>
+                   <button type="button" class="mini-chip" data-url="${esc(p.postUrl)}" onclick="copyPostUrl(this.dataset.url)">Copy link</button>`
+                : '<span class="muted">Chưa có link công khai</span>'
+            }
             ${p.approvedAt ? `<span class="approved-tag" title="Quản trị viên đã duyệt lúc ${esc(fmtTime(p.approvedAt))}">✓ QTV đã duyệt • ${esc(new Date(p.approvedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }))}</span>` : ''}
           </div>
         </td>
@@ -1814,6 +1819,15 @@ window.promptApprovePost = async (id) => {
   if (!url) return;
   await api(`/api/posts/${id}`, 'PUT', { postUrl: url.trim(), status: 'TRACKED' });
   showToast('Đã cập nhật bài sang Đang theo dõi');
+};
+window.copyPostUrl = async (url) => {
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast('Đã copy link bài viết');
+  } catch {
+    prompt('Copy link bài viết:', url);
+  }
 };
 window.deletePost = async (id) => {
   await api(`/api/posts/${id}`, 'DELETE');

@@ -278,3 +278,140 @@ test('FacebookAdapter handles checkpoint, Buy & Sell switch, pending approval, n
     server.close();
   }
 });
+
+test('FacebookAdapter.postDiscussionToGroup captures clean post URLs from GraphQL numeric-ID mismatch, story_create post_id, and DOM multi_permalinks', async () => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/graphql?case=numeric-id') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        `for (;;);\n${JSON.stringify({
+          data: {
+            story_create: {
+              story: {
+                permalink_url: 'https://www.facebook.com/groups/9988776655/permalink/444555666/?__cft__[0]=abc&__tn__=xyz',
+              },
+            },
+          },
+        })}`
+      );
+      return;
+    }
+
+    if (req.url === '/api/graphql?case=post-id-only') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        `for (;;);\n${JSON.stringify({
+          data: {
+            story_create: {
+              story: {
+                post_id: '333222111',
+              },
+            },
+          },
+        })}`
+      );
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.url.startsWith('/groups/chototthaibinh')) {
+      res.end(`
+        <html><head>
+          <meta property="al:ios:url" content="fb://group/9988776655" />
+        </head><body>
+          <div role="button" id="open">Bạn viết gì đi...</div>
+          <div id="dlg" role="dialog" style="display:none;">
+            <div role="textbox" contenteditable="true" id="tb"></div>
+            <button id="pub">Đăng</button>
+          </div>
+          <script>
+            document.getElementById('open').onclick = () => document.getElementById('dlg').style.display = 'block';
+            document.getElementById('pub').onclick = async () => {
+              await fetch('/api/graphql?case=numeric-id', { method: 'POST', body: '{}' });
+              document.getElementById('dlg').style.display = 'none';
+            };
+          </script>
+        </body></html>
+      `);
+      return;
+    }
+
+    if (req.url.startsWith('/groups/xeghephanoi')) {
+      res.end(`
+        <html><body>
+          <div role="button" id="open">Bạn viết gì đi...</div>
+          <div id="dlg" role="dialog" style="display:none;">
+            <div role="textbox" contenteditable="true" id="tb"></div>
+            <button id="pub">Đăng</button>
+          </div>
+          <script>
+            document.getElementById('open').onclick = () => document.getElementById('dlg').style.display = 'block';
+            document.getElementById('pub').onclick = async () => {
+              await fetch('/api/graphql?case=post-id-only', { method: 'POST', body: '{}' });
+              document.getElementById('dlg').style.display = 'none';
+            };
+          </script>
+        </body></html>
+      `);
+      return;
+    }
+
+    if (req.url.startsWith('/groups/dommulti')) {
+      res.end(`
+        <html><body>
+          <div role="article">
+            <a href="/groups/dommulti/posts/111000/">Bài ghim cũ của người khác</a>
+          </div>
+          <div role="button" id="open">Bạn viết gì đi...</div>
+          <div id="dlg" role="dialog" style="display:none;">
+            <div role="textbox" contenteditable="true" id="tb"></div>
+            <button id="pub">Đăng</button>
+          </div>
+          <div id="feed"></div>
+          <script>
+            document.getElementById('open').onclick = () => document.getElementById('dlg').style.display = 'block';
+            document.getElementById('pub').onclick = () => {
+              const txt = document.getElementById('tb').innerText;
+              document.getElementById('dlg').style.display = 'none';
+              const art = document.createElement('div');
+              art.setAttribute('role', 'article');
+              art.innerHTML = '<a href="/groups/dommulti/?multi_permalinks=777666555&__cft__[0]=zzz">Vừa xong</a><p>' + txt + '</p>';
+              document.getElementById('feed').appendChild(art);
+            };
+          </script>
+        </body></html>
+      `);
+      return;
+    }
+
+    res.end('<html><body>OK</body></html>');
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-post-url-'));
+  const bm = new BrowserManager({ profilesDir: dir });
+  const adapter = new FacebookAdapter(bm);
+
+  try {
+    await bm.withAccountPage('acc1', { headless: true }, async (page) => {
+      // 1. Vanity slug page whose GraphQL returns numeric group ID permalink with tracking params
+      const r1 = await adapter.postDiscussionToGroup(page, `${baseUrl}/groups/chototthaibinh`, 'Bài viết Thái Bình');
+      assert.equal(r1.status, 'TRACKED');
+      assert.equal(r1.postUrl, 'https://www.facebook.com/groups/9988776655/posts/444555666');
+
+      // 2. GraphQL story_create returns only post_id (no permalink_url)
+      const r2 = await adapter.postDiscussionToGroup(page, `${baseUrl}/groups/xeghephanoi`, 'Bài viết Xe Ghép');
+      assert.equal(r2.status, 'TRACKED');
+      assert.equal(r2.postUrl, `${baseUrl}/groups/xeghephanoi/posts/333222111`);
+
+      // 3. DOM fallback with multi_permalinks query parameter (skipping pre-existing pinned post 111000)
+      const r3 = await adapter.postDiscussionToGroup(page, `${baseUrl}/groups/dommulti`, 'Bài đăng mới DOM multi_permalinks');
+      assert.equal(r3.status, 'TRACKED');
+      assert.equal(r3.postUrl, `${baseUrl}/groups/dommulti/posts/777666555`);
+    });
+  } finally {
+    await bm.closeAll();
+    server.close();
+  }
+});

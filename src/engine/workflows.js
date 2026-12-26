@@ -285,7 +285,9 @@ export class WorkflowRunner {
                     level: 'info',
                     accountId: acc.id,
                     flow: 'post',
-                    message: `Đã đăng bài thành công vào "${grp.name}".`,
+                    message: result.postUrl
+                      ? `Đã đăng bài thành công vào "${grp.name}" — Link: ${result.postUrl}`
+                      : `Đã đăng bài thành công vào "${grp.name}" (chưa lấy được link ngay).`,
                   });
                 }
 
