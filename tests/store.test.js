@@ -20,7 +20,12 @@ test('Store persists atomically and recovers from .bak when db.json is corrupted
   assert.equal(store2.listAccounts().length, 1);
   assert.equal(store2.getSettings().maxPostsPerDay, DEFAULT_SETTINGS.maxPostsPerDay);
   assert.equal(store2.getSettings().bumpWindowHours, 24);
-  assert.deepEqual(store2.getSettings().dailyPostSlots, ['08:30', '14:00', '19:30']);
+  assert.deepEqual(store2.getSettings().dailyPostSlots, DEFAULT_SETTINGS.dailyPostSlots);
+
+  const updated = store2.updateSettings({
+    dailyPostSlots: ['19:00-21:00', '08:00-10:00', '08:00-10:00', '15:00-13:00', 'bad'],
+  });
+  assert.deepEqual(updated.dailyPostSlots, ['08:00-10:00', '19:00-21:00']);
 });
 
 test('Store tracks daily stats, slot completions, replied keys, and caps logs at 500', async () => {

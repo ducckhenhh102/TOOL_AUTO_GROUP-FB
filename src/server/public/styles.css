@@ -3005,6 +3005,37 @@ code {
   color: var(--muted);
 }
 
+.range-add-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.range-picker-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.range-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.range-arrow {
+  font-weight: 700;
+  color: var(--primary);
+  padding: 0 2px;
+}
+
+.slot-chip-icon {
+  font-size: 12px;
+  margin-right: 4px;
+}
+
 /* Non-overlapping Static Bottom Save Bar */
 .save-bar-static {
   background: #ffffff;

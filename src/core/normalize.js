@@ -132,3 +132,64 @@ export function isWithinActiveHours(date, startHHMM, endHHMM) {
   }
   return nowMin >= startMin || nowMin <= endMin;
 }
+
+function isValidHHMM(hh, mm) {
+  return Number.isInteger(hh) && Number.isInteger(mm) && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
+}
+
+/**
+ * Parses either a time range (`HH:MM-HH:MM`, also accepting `–`, `—`, `→`) or a legacy single time (`HH:MM`).
+ * Returns `null` if invalid or if range end <= start.
+ * @param {string} raw
+ * @returns {{ start: string, end: string, startMin: number, endMin: number, isRange: boolean, canonical: string } | null}
+ */
+export function parseTimeRangeSlot(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+
+  const rangeMatch = text.match(/^(\d{2}):(\d{2})\s*(?:-|–|—|→|to)\s*(\d{2}):(\d{2})$/i);
+  if (rangeMatch) {
+    const sh = Number(rangeMatch[1]);
+    const sm = Number(rangeMatch[2]);
+    const eh = Number(rangeMatch[3]);
+    const em = Number(rangeMatch[4]);
+    if (!isValidHHMM(sh, sm) || !isValidHHMM(eh, em)) return null;
+    const startMin = sh * 60 + sm;
+    const endMin = eh * 60 + em;
+    if (endMin <= startMin) return null;
+    const start = `${rangeMatch[1]}:${rangeMatch[2]}`;
+    const end = `${rangeMatch[3]}:${rangeMatch[4]}`;
+    return { start, end, startMin, endMin, isRange: true, canonical: `${start}-${end}` };
+  }
+
+  const singleMatch = text.match(/^(\d{2}):(\d{2})$/);
+  if (singleMatch) {
+    const h = Number(singleMatch[1]);
+    const m = Number(singleMatch[2]);
+    if (!isValidHHMM(h, m)) return null;
+    const min = h * 60 + m;
+    const canonical = `${singleMatch[1]}:${singleMatch[2]}`;
+    return { start: canonical, end: canonical, startMin: min, endMin: min, isRange: false, canonical };
+  }
+
+  return null;
+}
+
+/**
+ * Normalizes, deduplicates, and sorts an array of time-range or legacy single-time slots.
+ * @param {string[]} slots
+ * @returns {string[]}
+ */
+export function normalizeTimeRangeSlots(slots) {
+  if (!Array.isArray(slots)) return [];
+  const byKey = new Map();
+  for (const raw of slots) {
+    const parsed = parseTimeRangeSlot(raw);
+    if (parsed && !byKey.has(parsed.canonical)) {
+      byKey.set(parsed.canonical, parsed);
+    }
+  }
+  return [...byKey.values()]
+    .sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin)
+    .map((p) => p.canonical);
+}

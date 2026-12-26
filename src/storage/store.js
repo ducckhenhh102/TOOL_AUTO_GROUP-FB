@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import EventEmitter from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { getLocalDateKey, normalizeGroupUrl, normalizeText } from '../core/normalize.js';
+import { getLocalDateKey, normalizeGroupUrl, normalizeText, normalizeTimeRangeSlots } from '../core/normalize.js';
 import { DEFAULT_ACCOUNT_NETWORK, normalizeNetworkConfig } from '../core/network.js';
 
 export const VIEWPORT_PRESETS = Object.freeze(
@@ -18,7 +18,7 @@ export const VIEWPORT_PRESETS = Object.freeze(
 export const DEFAULT_SETTINGS = Object.freeze({
   activeHoursStart: '07:00',
   activeHoursEnd: '22:00',
-  dailyPostSlots: ['08:30', '14:00', '19:30'],
+  dailyPostSlots: ['08:00-10:00', '13:30-15:30', '19:00-21:00'],
   dailyBumpSlots: [],
   dailyCrossCommentSlots: [],
   slotJitterMinutes: 10,
@@ -257,25 +257,13 @@ export class Store extends EventEmitter {
   updateSettings(patch) {
     this.data.settings = { ...this.data.settings, ...patch };
     if (Array.isArray(patch?.dailyPostSlots)) {
-      this.data.settings.dailyPostSlots = [...new Set(
-        patch.dailyPostSlots
-          .map((s) => String(s).trim())
-          .filter((s) => /^\d{2}:\d{2}$/.test(s))
-      )].sort();
+      this.data.settings.dailyPostSlots = normalizeTimeRangeSlots(patch.dailyPostSlots);
     }
     if (Array.isArray(patch?.dailyBumpSlots)) {
-      this.data.settings.dailyBumpSlots = [...new Set(
-        patch.dailyBumpSlots
-          .map((s) => String(s).trim())
-          .filter((s) => /^\d{2}:\d{2}$/.test(s))
-      )].sort();
+      this.data.settings.dailyBumpSlots = normalizeTimeRangeSlots(patch.dailyBumpSlots);
     }
     if (Array.isArray(patch?.dailyCrossCommentSlots)) {
-      this.data.settings.dailyCrossCommentSlots = [...new Set(
-        patch.dailyCrossCommentSlots
-          .map((s) => String(s).trim())
-          .filter((s) => /^\d{2}:\d{2}$/.test(s))
-      )].sort();
+      this.data.settings.dailyCrossCommentSlots = normalizeTimeRangeSlots(patch.dailyCrossCommentSlots);
     }
     this._emitState();
     return this.getSettings();

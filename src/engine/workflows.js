@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { getLocalDateKey, isWithinActiveHours, normalizeGroupUrl } from '../core/normalize.js';
+import { getLocalDateKey, isWithinActiveHours, normalizeGroupUrl, parseTimeRangeSlot } from '../core/normalize.js';
 import {
   cleanApprovedPostUrl,
   hasQuota,
@@ -70,19 +70,27 @@ export class WorkflowRunner {
     let bestSlot = null;
     let bestDiff = Infinity;
     for (const s of dailyPostSlots) {
-      const [h, m] = String(s).split(':').map(Number);
-      if (!Number.isFinite(h) || !Number.isFinite(m)) continue;
-      const diff = Math.abs(nowMin - (h * 60 + m));
+      const parsed = parseTimeRangeSlot(s);
+      if (!parsed) continue;
+      if (parsed.isRange && nowMin >= parsed.startMin && nowMin < parsed.endMin) {
+        return parsed.canonical;
+      }
+      const diff = Math.abs(nowMin - parsed.startMin);
       if (diff <= 60 && diff < bestDiff) {
         bestDiff = diff;
-        bestSlot = s;
+        bestSlot = parsed.canonical;
       }
     }
     if (bestSlot) return bestSlot;
     return `manual-${String(d.getHours()).padStart(2, '0')}`;
   }
 
-  _isInterrupted(accountId) {
+  _isPastWindow(windowEndMs) {
+    return Boolean(windowEndMs && this.now() >= windowEndMs);
+  }
+
+  _isInterrupted(accountId, windowEndMs = null) {
+    if (this._isPastWindow(windowEndMs)) return true;
     const s = this.store.getSettings();
     const acc = this.store.getAccount(accountId);
     return Boolean(
@@ -94,15 +102,15 @@ export class WorkflowRunner {
     );
   }
 
-  async _interruptibleSleep(accountId, totalMs) {
+  async _interruptibleSleep(accountId, totalMs, windowEndMs = null) {
     let remaining = totalMs;
     while (remaining > 0) {
-      if (this._isInterrupted(accountId)) return false;
+      if (this._isInterrupted(accountId, windowEndMs)) return false;
       const step = Math.min(remaining, 1000);
       await this.sleep(step);
       remaining -= step;
     }
-    return !this._isInterrupted(accountId);
+    return !this._isInterrupted(accountId, windowEndMs);
   }
 
   _activeAccounts() {
@@ -154,18 +162,19 @@ export class WorkflowRunner {
     return single ? valid.slice(0, 1) : valid;
   }
 
-  async _waitAccountStagger(accountId, flow, staggerMs) {
-    if (staggerMs <= 0) return true;
+  async _waitAccountStagger(accountId, flow, staggerMs, windowEndMs = null) {
+    if (staggerMs <= 0) return !this._isPastWindow(windowEndMs);
+    if (this._isPastWindow(windowEndMs)) return false;
     this.store.addLog({
       level: 'info',
       accountId,
       flow,
       message: `Lệch pha đa tài khoản: chờ ${Math.round(staggerMs / 1000)}s trước khi bắt đầu...`,
     });
-    return this._interruptibleSleep(accountId, staggerMs);
+    return this._interruptibleSleep(accountId, staggerMs, windowEndMs);
   }
 
-  async runDailyPostSlot(slot, { manual = false, accountId = null } = {}) {
+  async runDailyPostSlot(slot, { manual = false, accountId = null, windowEndMs = null } = {}) {
     const settings = this.store.getSettings();
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
@@ -208,11 +217,29 @@ export class WorkflowRunner {
             });
             if (dueGroups.length === 0) return;
 
-            if (staggerMs > 0 && !(await this._waitAccountStagger(acc.id, 'post', staggerMs))) return;
+            if (this._isPastWindow(windowEndMs)) {
+              this.store.addLog({
+                level: 'info',
+                accountId: acc.id,
+                flow: 'post',
+                message: `Đã hết khoảng giờ đăng ${effectiveSlot} — tự động dừng lượt này.`,
+              });
+              return;
+            }
+            if (staggerMs > 0 && !(await this._waitAccountStagger(acc.id, 'post', staggerMs, windowEndMs))) return;
 
             await this.browserManager.withAccountPage(acc.id, { headless: settings.headless }, async (page) => {
               for (let i = 0; i < dueGroups.length; i++) {
-                if (this._isInterrupted(acc.id)) break;
+                if (this._isPastWindow(windowEndMs)) {
+                  this.store.addLog({
+                    level: 'info',
+                    accountId: acc.id,
+                    flow: 'post',
+                    message: `Đã hết khoảng giờ đăng ${effectiveSlot} — tự động dừng lượt này.`,
+                  });
+                  break;
+                }
+                if (this._isInterrupted(acc.id, windowEndMs)) break;
                 const grp = dueGroups[i];
                 if (!grp || grp.accountId !== acc.id) continue;
                 const normUrl = normalizeGroupUrl(grp.url) || grp.url;
@@ -328,8 +355,22 @@ export class WorkflowRunner {
                 }
 
                 if (i < dueGroups.length - 1) {
-                  const ok = await this._interruptibleSleep(acc.id, randomBetweenMs(settings.postDelayMinSec, settings.postDelayMaxSec, this.rng));
-                  if (!ok) break;
+                  const ok = await this._interruptibleSleep(
+                    acc.id,
+                    randomBetweenMs(settings.postDelayMinSec, settings.postDelayMaxSec, this.rng),
+                    windowEndMs
+                  );
+                  if (!ok) {
+                    if (this._isPastWindow(windowEndMs)) {
+                      this.store.addLog({
+                        level: 'info',
+                        accountId: acc.id,
+                        flow: 'post',
+                        message: `Đã hết khoảng giờ đăng ${effectiveSlot} — tự động dừng lượt này.`,
+                      });
+                    }
+                    break;
+                  }
                 }
               }
             });
@@ -880,7 +921,7 @@ export class WorkflowRunner {
     return summary;
   }
 
-  async runAutoBump({ manual = false, slot = null } = {}) {
+  async runAutoBump({ manual = false, slot = null, windowEndMs = null } = {}) {
     const settings = this.store.getSettings();
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
@@ -922,11 +963,29 @@ export class WorkflowRunner {
               return;
             }
 
-            if (staggerMs > 0 && !(await this._waitAccountStagger(acc.id, 'bump', staggerMs))) return;
+            if (this._isPastWindow(windowEndMs)) {
+              this.store.addLog({
+                level: 'info',
+                accountId: acc.id,
+                flow: 'bump',
+                message: `Đã hết khoảng giờ bình luận lại ${slot || ''} — tự động dừng lượt này.`,
+              });
+              return;
+            }
+            if (staggerMs > 0 && !(await this._waitAccountStagger(acc.id, 'bump', staggerMs, windowEndMs))) return;
 
             await this.browserManager.withAccountPage(acc.id, { headless: settings.headless }, async (page) => {
               for (let i = 0; i < candidates.length; i++) {
-                if (this._isInterrupted(acc.id)) break;
+                if (this._isPastWindow(windowEndMs)) {
+                  this.store.addLog({
+                    level: 'info',
+                    accountId: acc.id,
+                    flow: 'bump',
+                    message: `Đã hết khoảng giờ bình luận lại ${slot || ''} — tự động dừng lượt này.`,
+                  });
+                  break;
+                }
+                if (this._isInterrupted(acc.id, windowEndMs)) break;
                 const { grp, post } = candidates[i];
                 if (!grp || grp.accountId !== acc.id || !post || post.accountId !== acc.id) continue;
                 if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'bump', settings)) {
@@ -1003,9 +1062,20 @@ export class WorkflowRunner {
                   if (i < candidates.length - 1) {
                     const keepGoing = await this._interruptibleSleep(
                       acc.id,
-                      randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng)
+                      randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng),
+                      windowEndMs
                     );
-                    if (!keepGoing) break;
+                    if (!keepGoing) {
+                      if (this._isPastWindow(windowEndMs)) {
+                        this.store.addLog({
+                          level: 'info',
+                          accountId: acc.id,
+                          flow: 'bump',
+                          message: `Đã hết khoảng giờ bình luận lại ${slot || ''} — tự động dừng lượt này.`,
+                        });
+                      }
+                      break;
+                    }
                   }
                 } else {
                   this.store.addLog({
@@ -1025,7 +1095,7 @@ export class WorkflowRunner {
     return summary;
   }
 
-  async runCrossComment({ manual = false, slot = null, targetDate = '' } = {}) {
+  async runCrossComment({ manual = false, slot = null, targetDate = '', windowEndMs = null } = {}) {
     const settings = this.store.getSettings();
     if (!manual && !settings.crossCommentEnabled) {
       return { commented: 0 };
@@ -1098,11 +1168,29 @@ export class WorkflowRunner {
               return;
             }
 
-            if (staggerMs > 0 && !(await this._waitAccountStagger(commenter.id, 'cross', staggerMs))) return;
+            if (this._isPastWindow(windowEndMs)) {
+              this.store.addLog({
+                level: 'info',
+                accountId: commenter.id,
+                flow: 'cross',
+                message: `Đã hết khoảng giờ bình luận chéo ${slot || ''} — tự động dừng lượt này.`,
+              });
+              return;
+            }
+            if (staggerMs > 0 && !(await this._waitAccountStagger(commenter.id, 'cross', staggerMs, windowEndMs))) return;
 
             await this.browserManager.withAccountPage(commenter.id, { headless: settings.headless }, async (page) => {
               for (let i = 0; i < candidates.length; i++) {
-                if (this._isInterrupted(commenter.id)) break;
+                if (this._isPastWindow(windowEndMs)) {
+                  this.store.addLog({
+                    level: 'info',
+                    accountId: commenter.id,
+                    flow: 'cross',
+                    message: `Đã hết khoảng giờ bình luận chéo ${slot || ''} — tự động dừng lượt này.`,
+                  });
+                  break;
+                }
+                if (this._isInterrupted(commenter.id, windowEndMs)) break;
                 const post = candidates[i];
                 if (!post || !post.postUrl || post.accountId === commenter.id) continue;
                 if (!hasQuota(this.store.getDailyStats(commenter.id, dateKey), 'crossComment', settings)) {
@@ -1205,9 +1293,20 @@ export class WorkflowRunner {
                 if (ok && i < candidates.length - 1) {
                   const keepGoing = await this._interruptibleSleep(
                     commenter.id,
-                    randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng)
+                    randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng),
+                    windowEndMs
                   );
-                  if (!keepGoing) break;
+                  if (!keepGoing) {
+                    if (this._isPastWindow(windowEndMs)) {
+                      this.store.addLog({
+                        level: 'info',
+                        accountId: commenter.id,
+                        flow: 'cross',
+                        message: `Đã hết khoảng giờ bình luận chéo ${slot || ''} — tự động dừng lượt này.`,
+                      });
+                    }
+                    break;
+                  }
                 }
               }
             });

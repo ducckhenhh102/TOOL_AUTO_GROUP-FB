@@ -346,42 +346,92 @@ document.getElementById('nav-tabs').addEventListener('click', (e) => {
   window.switchTab(btn.dataset.tab);
 });
 
+function parseUiSlot(raw) {
+  const text = String(raw || '').trim();
+  const r = text.match(/^(\d{2}):(\d{2})\s*(?:-|–|—|→)\s*(\d{2}):(\d{2})$/);
+  if (r) {
+    const startMin = Number(r[1]) * 60 + Number(r[2]);
+    const endMin = Number(r[3]) * 60 + Number(r[4]);
+    if (endMin <= startMin) return null;
+    const start = `${r[1]}:${r[2]}`;
+    const end = `${r[3]}:${r[4]}`;
+    return { start, end, startMin, endMin, isRange: true, canonical: `${start}-${end}` };
+  }
+  const s = text.match(/^(\d{2}):(\d{2})$/);
+  if (s) {
+    const min = Number(s[1]) * 60 + Number(s[2]);
+    return { start: text, end: text, startMin: min, endMin: min, isRange: false, canonical: text };
+  }
+  return null;
+}
+
+function formatSlotChipLabel(slot) {
+  const p = parseUiSlot(slot);
+  if (!p) return slot;
+  return p.isRange ? `${p.start} → ${p.end}` : p.start;
+}
+
+function formatSlotCompact(slot) {
+  const p = parseUiSlot(slot);
+  if (!p) return slot;
+  return p.isRange ? `${p.start}–${p.end}` : p.start;
+}
+
+function sortUiSlots(list) {
+  return [...list].sort((a, b) => {
+    const pa = parseUiSlot(a);
+    const pb = parseUiSlot(b);
+    if (!pa || !pb) return String(a).localeCompare(String(b));
+    return pa.startMin - pb.startMin || pa.endMin - pb.endMin;
+  });
+}
+
 function computeNextPostSlotText(slots, paused) {
   if (paused) {
     return 'Mọi lịch tự động đang tạm ngưng — bấm "Tiếp tục chạy" bên phải để mở lại';
   }
-  const cleanSlots = (Array.isArray(slots) ? slots : [])
-    .filter((s) => /^\d{2}:\d{2}$/.test(s))
-    .sort();
-  if (cleanSlots.length === 0) {
-    return 'Chưa đặt khung giờ đăng bài — vào Lịch chạy & Cài đặt để thêm';
+  const parsedSlots = (Array.isArray(slots) ? slots : [])
+    .map(parseUiSlot)
+    .filter(Boolean)
+    .sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+  if (parsedSlots.length === 0) {
+    return 'Chưa đặt khoảng giờ đăng bài — vào Lịch chạy & Cài đặt để thêm';
   }
   const now = new Date();
   const nowMin = now.getHours() * 60 + now.getMinutes();
+
+  // Check if currently inside an active range
+  const activeRange = parsedSlots.find((p) => p.isRange && nowMin >= p.startMin && nowMin < p.endMin);
+  if (activeRange) {
+    const left = activeRange.endMin - nowMin;
+    const hLeft = Math.floor(left / 60);
+    const mLeft = left % 60;
+    const leftText = hLeft > 0 ? `${hLeft}g ${mLeft}p` : `${mLeft} phút`;
+    return `Đang trong khoảng đăng ${activeRange.start} → ${activeRange.end} (còn ${leftText})`;
+  }
+
   let nextSlot = null;
   let diffMin = 0;
   let tomorrow = false;
 
-  for (const s of cleanSlots) {
-    const [hh, mm] = s.split(':').map(Number);
-    const slotMin = hh * 60 + mm;
-    if (slotMin > nowMin) {
-      nextSlot = s;
-      diffMin = slotMin - nowMin;
+  for (const p of parsedSlots) {
+    if (p.startMin > nowMin) {
+      nextSlot = p;
+      diffMin = p.startMin - nowMin;
       break;
     }
   }
   if (!nextSlot) {
-    nextSlot = cleanSlots[0];
-    const [hh, mm] = nextSlot.split(':').map(Number);
-    diffMin = 24 * 60 - nowMin + (hh * 60 + mm);
+    nextSlot = parsedSlots[0];
+    diffMin = 24 * 60 - nowMin + nextSlot.startMin;
     tomorrow = true;
   }
 
   const hLeft = Math.floor(diffMin / 60);
   const mLeft = diffMin % 60;
   const countdown = hLeft > 0 ? `${hLeft}g ${mLeft}p` : `${mLeft} phút`;
-  return `Lượt đăng tiếp theo: ${nextSlot}${tomorrow ? ' ngày mai' : ''} (còn ${countdown})`;
+  const label = nextSlot.isRange ? `${nextSlot.start} → ${nextSlot.end}` : nextSlot.start;
+  return `Khoảng đăng tiếp theo: ${label}${tomorrow ? ' ngày mai' : ''} (còn ${countdown})`;
 }
 
 function updateTopbarStatus() {
@@ -496,7 +546,7 @@ function renderOverview() {
         </span>
       </div>
       <div class="stat-value">${totals.posts}</div>
-      <div class="stat-sub">Lịch: ${esc((state.settings.dailyPostSlots || []).join(', ') || 'Chưa đặt')}</div>
+      <div class="stat-sub">Lịch: ${esc((state.settings.dailyPostSlots || []).map(formatSlotCompact).join(', ') || 'Chưa đặt')}</div>
     </div>
     <div class="stat-card">
       <div class="stat-top">
@@ -516,7 +566,7 @@ function renderOverview() {
         </span>
       </div>
       <div class="stat-value">${totals.bumps}</div>
-      <div class="stat-sub">${(state.settings.dailyBumpSlots || []).length ? `Lịch: ${esc(state.settings.dailyBumpSlots.join(', '))}` : `Trong ${state.settings.bumpWindowHours || 24} giờ gần nhất (mỗi 60p)`}</div>
+      <div class="stat-sub">${(state.settings.dailyBumpSlots || []).length ? `Lịch: ${esc(state.settings.dailyBumpSlots.map(formatSlotCompact).join(', '))}` : `Trong ${state.settings.bumpWindowHours || 24} giờ gần nhất (mỗi 60p)`}</div>
     </div>
     <div class="stat-card">
       <div class="stat-top">
@@ -1404,12 +1454,12 @@ window.deleteCommentRecord = async (id) => {
 function renderSlotChips() {
   const container = document.getElementById('slot-chips');
   if (!currentSlots.length) {
-    container.innerHTML = '<span class="muted">Chưa có khung giờ nào — hãy thêm khung giờ bên dưới.</span>';
+    container.innerHTML = '<span class="muted">Chưa có khoảng giờ nào — hãy chọn khoảng giờ bên dưới.</span>';
   } else {
     container.innerHTML = currentSlots
       .map(
         (slot) =>
-          `<span class="slot-chip">${esc(slot)}<button type="button" data-slot="${esc(slot)}" onclick="removeSlot(this.dataset.slot)" title="Xóa khung giờ">×</button></span>`
+          `<span class="slot-chip"><span class="slot-chip-icon" aria-hidden="true">🕐</span>${esc(formatSlotChipLabel(slot))}<button type="button" data-slot="${esc(slot)}" onclick="removeSlot(this.dataset.slot)" title="Xóa khoảng giờ">×</button></span>`
       )
       .join('');
   }
@@ -1426,12 +1476,12 @@ function renderBumpSlotChips() {
   const container = document.getElementById('bump-slot-chips');
   if (!container) return;
   if (!currentBumpSlots.length) {
-    container.innerHTML = '<span class="muted">Đang chạy tự động mỗi 60 phút — thêm khung giờ bên dưới nếu muốn cố định giờ chạy.</span>';
+    container.innerHTML = '<span class="muted">Đang chạy tự động mỗi 60 phút — thêm khoảng giờ bên dưới nếu muốn chỉ chạy trong khung cố định.</span>';
   } else {
     container.innerHTML = currentBumpSlots
       .map(
         (slot) =>
-          `<span class="slot-chip">${esc(slot)}<button type="button" data-slot="${esc(slot)}" onclick="removeBumpSlot(this.dataset.slot)" title="Xóa khung giờ">×</button></span>`
+          `<span class="slot-chip"><span class="slot-chip-icon" aria-hidden="true">🕐</span>${esc(formatSlotChipLabel(slot))}<button type="button" data-slot="${esc(slot)}" onclick="removeBumpSlot(this.dataset.slot)" title="Xóa khoảng giờ">×</button></span>`
       )
       .join('');
   }
@@ -1449,12 +1499,12 @@ function renderCrossSlotChips() {
   const container = document.getElementById('cross-slot-chips');
   if (!container) return;
   if (!currentCrossSlots.length) {
-    container.innerHTML = '<span class="muted">Đang chạy tự động mỗi 60 phút — thêm khung giờ bên dưới nếu muốn cố định giờ cmt chéo.</span>';
+    container.innerHTML = '<span class="muted">Đang chạy tự động mỗi 60 phút — thêm khoảng giờ bên dưới nếu muốn chỉ chạy trong khung cố định.</span>';
   } else {
     container.innerHTML = currentCrossSlots
       .map(
         (slot) =>
-          `<span class="slot-chip">${esc(slot)}<button type="button" data-slot="${esc(slot)}" onclick="removeCrossSlot(this.dataset.slot)" title="Xóa khung giờ">×</button></span>`
+          `<span class="slot-chip"><span class="slot-chip-icon" aria-hidden="true">🕐</span>${esc(formatSlotChipLabel(slot))}<button type="button" data-slot="${esc(slot)}" onclick="removeCrossSlot(this.dataset.slot)" title="Xóa khoảng giờ">×</button></span>`
       )
       .join('');
   }
@@ -1468,67 +1518,92 @@ window.removeCrossSlot = (slot) => {
   setSettingsDirty(true);
 };
 
-function init24hTimePicker(hourId, minId, hiddenId, defaultVal) {
-  const hourEl = document.getElementById(hourId);
-  const minEl = document.getElementById(minId);
-  const hiddenEl = document.getElementById(hiddenId);
-  if (!hourEl || !minEl || !hiddenEl) return;
-
-  const [defH, defM] = (defaultVal || '12:00').split(':');
+function populate24hSelects(hourEl, minEl, defVal) {
+  const [defH, defM] = (defVal || '08:00').split(':');
   hourEl.innerHTML = Array.from({ length: 24 }, (_, i) => {
     const v = String(i).padStart(2, '0');
     return `<option value="${v}" ${v === defH ? 'selected' : ''}>${v}g</option>`;
   }).join('');
-  minEl.innerHTML = Array.from({ length: 60 }, (_, i) => {
-    const v = String(i).padStart(2, '0');
+  minEl.innerHTML = Array.from({ length: 12 }, (_, i) => {
+    const v = String(i * 5).padStart(2, '0');
     return `<option value="${v}" ${v === defM ? 'selected' : ''}>${v}p</option>`;
   }).join('');
+  if (!Array.from(minEl.options).some((o) => o.value === defM)) {
+    const opt = document.createElement('option');
+    opt.value = defM;
+    opt.textContent = `${defM}p`;
+    opt.selected = true;
+    minEl.appendChild(opt);
+  }
+}
+
+function init24hRangePicker(startHId, startMId, endHId, endMId, hiddenId, defStart, defEnd) {
+  const shEl = document.getElementById(startHId);
+  const smEl = document.getElementById(startMId);
+  const ehEl = document.getElementById(endHId);
+  const emEl = document.getElementById(endMId);
+  const hiddenEl = document.getElementById(hiddenId);
+  if (!shEl || !smEl || !ehEl || !emEl || !hiddenEl) return;
+
+  populate24hSelects(shEl, smEl, defStart);
+  populate24hSelects(ehEl, emEl, defEnd);
 
   const sync = () => {
-    hiddenEl.value = `${hourEl.value}:${minEl.value}`;
+    hiddenEl.value = `${shEl.value}:${smEl.value}-${ehEl.value}:${emEl.value}`;
   };
-  hourEl.addEventListener('change', sync);
-  minEl.addEventListener('change', sync);
+  [shEl, smEl, ehEl, emEl].forEach((el) => el.addEventListener('change', sync));
   sync();
 }
 
-init24hTimePicker('slot-hour-24', 'slot-min-24', 'slot-new-time', '12:00');
-init24hTimePicker('bump-hour-24', 'bump-min-24', 'bump-slot-new-time', '11:30');
-init24hTimePicker('cross-hour-24', 'cross-min-24', 'cross-slot-new-time', '09:30');
+init24hRangePicker('slot-start-hour-24', 'slot-start-min-24', 'slot-end-hour-24', 'slot-end-min-24', 'slot-new-time', '08:00', '10:00');
+init24hRangePicker('bump-start-hour-24', 'bump-start-min-24', 'bump-end-hour-24', 'bump-end-min-24', 'bump-slot-new-time', '10:00', '12:00');
+init24hRangePicker('cross-start-hour-24', 'cross-start-min-24', 'cross-end-hour-24', 'cross-end-min-24', 'cross-slot-new-time', '09:00', '11:30');
 
 function addPostSlotValue(val) {
-  if (!/^\d{2}:\d{2}$/.test(val)) return;
-  if (!currentSlots.includes(val)) {
-    currentSlots = [...currentSlots, val].sort();
+  const parsed = parseUiSlot(val);
+  if (!parsed) {
+    showToast('Giờ kết thúc phải lớn hơn giờ bắt đầu (VD: 08:00 → 10:00)');
+    return;
+  }
+  if (!currentSlots.includes(parsed.canonical)) {
+    currentSlots = sortUiSlots([...currentSlots, parsed.canonical]);
     renderSlotChips();
     setSettingsDirty(true);
-    showToast(`Đã thêm giờ đăng ${val} — nhớ bấm "Lưu cài đặt"`);
+    showToast(`Đã thêm khoảng giờ đăng ${formatSlotChipLabel(parsed.canonical)} — nhớ bấm "Lưu cài đặt"`);
   } else {
-    showToast(`Giờ đăng ${val} đã có trong danh sách`);
+    showToast(`Khoảng giờ ${formatSlotChipLabel(parsed.canonical)} đã có trong danh sách`);
   }
 }
 
 function addBumpSlotValue(val) {
-  if (!/^\d{2}:\d{2}$/.test(val)) return;
-  if (!currentBumpSlots.includes(val)) {
-    currentBumpSlots = [...currentBumpSlots, val].sort();
+  const parsed = parseUiSlot(val);
+  if (!parsed) {
+    showToast('Giờ kết thúc phải lớn hơn giờ bắt đầu (VD: 10:00 → 12:00)');
+    return;
+  }
+  if (!currentBumpSlots.includes(parsed.canonical)) {
+    currentBumpSlots = sortUiSlots([...currentBumpSlots, parsed.canonical]);
     renderBumpSlotChips();
     setSettingsDirty(true);
-    showToast(`Đã thêm giờ bình luận lại ${val} — nhớ bấm "Lưu cài đặt"`);
+    showToast(`Đã thêm khoảng giờ kéo bài ${formatSlotChipLabel(parsed.canonical)} — nhớ bấm "Lưu cài đặt"`);
   } else {
-    showToast(`Giờ bình luận lại ${val} đã có trong danh sách`);
+    showToast(`Khoảng giờ ${formatSlotChipLabel(parsed.canonical)} đã có trong danh sách`);
   }
 }
 
 function addCrossSlotValue(val) {
-  if (!/^\d{2}:\d{2}$/.test(val)) return;
-  if (!currentCrossSlots.includes(val)) {
-    currentCrossSlots = [...currentCrossSlots, val].sort();
+  const parsed = parseUiSlot(val);
+  if (!parsed) {
+    showToast('Giờ kết thúc phải lớn hơn giờ bắt đầu (VD: 09:00 → 11:30)');
+    return;
+  }
+  if (!currentCrossSlots.includes(parsed.canonical)) {
+    currentCrossSlots = sortUiSlots([...currentCrossSlots, parsed.canonical]);
     renderCrossSlotChips();
     setSettingsDirty(true);
-    showToast(`Đã thêm giờ cmt chéo ${val} — nhớ bấm "Lưu cài đặt"`);
+    showToast(`Đã thêm khoảng giờ cmt chéo ${formatSlotChipLabel(parsed.canonical)} — nhớ bấm "Lưu cài đặt"`);
   } else {
-    showToast(`Giờ cmt chéo ${val} đã có trong danh sách`);
+    showToast(`Khoảng giờ ${formatSlotChipLabel(parsed.canonical)} đã có trong danh sách`);
   }
 }
 
@@ -1565,7 +1640,7 @@ function renderSettings() {
   if (renderSettings._loaded) return;
   renderSettings._loaded = true;
   const s = state.settings;
-  currentSlots = Array.isArray(s.dailyPostSlots) ? [...s.dailyPostSlots] : ['08:30', '14:00', '19:30'];
+  currentSlots = Array.isArray(s.dailyPostSlots) ? [...s.dailyPostSlots] : ['08:00-10:00', '13:30-15:30', '19:00-21:00'];
   renderSlotChips();
   currentBumpSlots = Array.isArray(s.dailyBumpSlots) ? [...s.dailyBumpSlots] : [];
   renderBumpSlotChips();
@@ -1621,7 +1696,7 @@ function highlightPreset(activeId) {
 // Presets
 document.getElementById('preset-safe').onclick = () => {
   highlightPreset('preset-safe');
-  currentSlots = ['08:30', '19:30'];
+  currentSlots = ['08:00-10:00', '19:00-21:00'];
   renderSlotChips();
   document.getElementById('set-jitter').value = 12;
   document.getElementById('set-scan-interval').value = 15;
@@ -1639,7 +1714,7 @@ document.getElementById('preset-safe').onclick = () => {
 
 document.getElementById('preset-balanced').onclick = () => {
   highlightPreset('preset-balanced');
-  currentSlots = ['08:30', '14:00', '19:30'];
+  currentSlots = ['08:00-10:00', '13:30-15:30', '19:00-21:00'];
   renderSlotChips();
   document.getElementById('set-jitter').value = 10;
   document.getElementById('set-scan-interval').value = 15;

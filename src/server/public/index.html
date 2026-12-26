@@ -485,7 +485,7 @@
                   </div>
                   <p class="preset-tip-desc">Nhịp đăng chậm và giãn cách rộng như người thật. Phù hợp nick mới hoặc nick chính giá trị cao.</p>
                   <ul class="preset-tip-list">
-                    <li><span>Khung giờ đăng</span><b>2 lần/ngày (08:30, 19:30)</b></li>
+                    <li><span>Khoảng giờ đăng</span><b>2 khoảng/ngày (08:00–10:00, 19:00–21:00)</b></li>
                     <li><span>Lệch giờ ngẫu nhiên</span><b>±12 phút</b></li>
                     <li><span>Nghỉ giữa 2 nhóm</span><b>120 – 260 giây</b></li>
                     <li><span>Nghỉ giữa 2 bình luận</span><b>20 – 50 giây</b></li>
@@ -510,7 +510,7 @@
                   </div>
                   <p class="preset-tip-desc">Cân đối giữa tần suất phủ bài và độ an toàn. Phù hợp chạy hằng ngày 1–3 nick trên 10–15 nhóm.</p>
                   <ul class="preset-tip-list">
-                    <li><span>Khung giờ đăng</span><b>3 lần/ngày (08:30, 14:00, 19:30)</b></li>
+                    <li><span>Khoảng giờ đăng</span><b>3 khoảng/ngày (08:00–10:00, 13:30–15:30, 19:00–21:00)</b></li>
                     <li><span>Lệch giờ ngẫu nhiên</span><b>±10 phút</b></li>
                     <li><span>Nghỉ giữa 2 nhóm</span><b>90 – 240 giây</b></li>
                     <li><span>Nghỉ giữa 2 bình luận</span><b>15 – 45 giây</b></li>
@@ -552,8 +552,8 @@
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                   </div>
                   <div>
-                    <h2>1. Khung giờ tự động đăng bài hằng ngày (giờ 24h)</h2>
-                    <p class="muted">Bấm chọn nhanh mốc giờ bên dưới hoặc tự chọn giờ:phút (00:00 – 23:59)</p>
+                    <h2>1. Khoảng thời gian tự động đăng bài hằng ngày</h2>
+                    <p class="muted">Trong mỗi khoảng giờ, tool tự chạy ngẫu nhiên bên trong và tự dừng nếu đã hết giờ</p>
                   </div>
                 </div>
 
@@ -561,22 +561,30 @@
                   <div class="slot-editor">
                     <div class="slot-chips" id="slot-chips"></div>
                     <div class="quick-times-row" data-target="post">
-                      <span class="muted">Thêm nhanh:</span>
-                      <button type="button" class="mini-chip" data-quick-slot="07:30">+ 07:30</button>
-                      <button type="button" class="mini-chip" data-quick-slot="08:30">+ 08:30</button>
-                      <button type="button" class="mini-chip" data-quick-slot="11:30">+ 11:30</button>
-                      <button type="button" class="mini-chip" data-quick-slot="14:00">+ 14:00</button>
-                      <button type="button" class="mini-chip" data-quick-slot="19:30">+ 19:30</button>
-                      <button type="button" class="mini-chip" data-quick-slot="21:00">+ 21:00</button>
+                      <span class="muted">Chọn nhanh:</span>
+                      <button type="button" class="mini-chip" data-quick-slot="08:00-10:00">+ Sáng (08:00–10:00)</button>
+                      <button type="button" class="mini-chip" data-quick-slot="13:30-15:30">+ Trưa (13:30–15:30)</button>
+                      <button type="button" class="mini-chip" data-quick-slot="19:00-21:00">+ Tối (19:00–21:00)</button>
+                      <button type="button" class="mini-chip" data-quick-slot="21:00-23:00">+ Khuya (21:00–23:00)</button>
                     </div>
-                    <div class="slot-add-row">
-                      <div class="time-24-picker">
-                        <select id="slot-hour-24" aria-label="Giờ đăng bài"></select>
-                        <span>:</span>
-                        <select id="slot-min-24" aria-label="Phút đăng bài"></select>
+                    <div class="slot-add-row range-add-row">
+                      <div class="range-picker-group">
+                        <span class="range-label">Từ</span>
+                        <div class="time-24-picker">
+                          <select id="slot-start-hour-24" aria-label="Giờ bắt đầu đăng bài"></select>
+                          <span>:</span>
+                          <select id="slot-start-min-24" aria-label="Phút bắt đầu đăng bài"></select>
+                        </div>
+                        <span class="range-arrow" aria-hidden="true">→</span>
+                        <span class="range-label">Đến</span>
+                        <div class="time-24-picker">
+                          <select id="slot-end-hour-24" aria-label="Giờ kết thúc đăng bài"></select>
+                          <span>:</span>
+                          <select id="slot-end-min-24" aria-label="Phút kết thúc đăng bài"></select>
+                        </div>
                       </div>
-                      <input type="hidden" id="slot-new-time" value="12:00" />
-                      <button type="button" class="btn btn-outline btn-sm" id="btn-add-slot">+ Thêm giờ đăng</button>
+                      <input type="hidden" id="slot-new-time" value="08:00-10:00" />
+                      <button type="button" class="btn btn-outline btn-sm" id="btn-add-slot">+ Thêm khoảng giờ</button>
                     </div>
                   </div>
                   <input type="hidden" id="set-slots" />
@@ -647,7 +655,7 @@
                   </div>
                   <div>
                     <h2>3. Tự bình luận lại bài cũ (Chính chủ kéo bài)</h2>
-                    <p class="muted">Nick tự bình luận vào bài cũ của chính mình để kéo bài nổi lên đầu nhóm</p>
+                    <p class="muted">Nick tự bình luận vào bài cũ của chính mình trong các khoảng giờ đã chọn (tự dừng khi hết giờ)</p>
                   </div>
                 </div>
 
@@ -655,24 +663,33 @@
                   <div class="slot-editor">
                     <div class="slot-chips" id="bump-slot-chips"></div>
                     <div class="quick-times-row" data-target="bump">
-                      <span class="muted">Thêm nhanh:</span>
-                      <button type="button" class="mini-chip" data-quick-bump="10:30">+ 10:30</button>
-                      <button type="button" class="mini-chip" data-quick-bump="11:30">+ 11:30</button>
-                      <button type="button" class="mini-chip" data-quick-bump="16:30">+ 16:30</button>
-                      <button type="button" class="mini-chip" data-quick-bump="20:30">+ 20:30</button>
+                      <span class="muted">Chọn nhanh:</span>
+                      <button type="button" class="mini-chip" data-quick-bump="10:00-12:00">+ Sáng (10:00–12:00)</button>
+                      <button type="button" class="mini-chip" data-quick-bump="15:30-17:30">+ Chiều (15:30–17:30)</button>
+                      <button type="button" class="mini-chip" data-quick-bump="20:00-22:00">+ Tối (20:00–22:00)</button>
                     </div>
-                    <div class="slot-add-row">
-                      <div class="time-24-picker">
-                        <select id="bump-hour-24" aria-label="Giờ kéo bài"></select>
-                        <span>:</span>
-                        <select id="bump-min-24" aria-label="Phút kéo bài"></select>
+                    <div class="slot-add-row range-add-row">
+                      <div class="range-picker-group">
+                        <span class="range-label">Từ</span>
+                        <div class="time-24-picker">
+                          <select id="bump-start-hour-24" aria-label="Giờ bắt đầu kéo bài"></select>
+                          <span>:</span>
+                          <select id="bump-start-min-24" aria-label="Phút bắt đầu kéo bài"></select>
+                        </div>
+                        <span class="range-arrow" aria-hidden="true">→</span>
+                        <span class="range-label">Đến</span>
+                        <div class="time-24-picker">
+                          <select id="bump-end-hour-24" aria-label="Giờ kết thúc kéo bài"></select>
+                          <span>:</span>
+                          <select id="bump-end-min-24" aria-label="Phút kết thúc kéo bài"></select>
+                        </div>
                       </div>
-                      <input type="hidden" id="bump-slot-new-time" value="11:30" />
-                      <button type="button" class="btn btn-outline btn-sm" id="btn-add-bump-slot">+ Thêm giờ kéo bài</button>
+                      <input type="hidden" id="bump-slot-new-time" value="10:00-12:00" />
+                      <button type="button" class="btn btn-outline btn-sm" id="btn-add-bump-slot">+ Thêm khoảng giờ</button>
                     </div>
                   </div>
                   <input type="hidden" id="set-bump-slots" />
-                  <span class="help-text">Đặt giờ cố định mỗi ngày (24h). Nếu để trống, tool tự kiểm tra mỗi 60 phút.</span>
+                  <span class="help-text">Nếu không chọn khoảng giờ nào, tool sẽ tự kiểm tra mỗi 60 phút.</span>
                 </div>
 
                 <div class="grid-3 settings-advanced-only hidden">
@@ -732,24 +749,33 @@
                   <div class="slot-editor">
                     <div class="slot-chips" id="cross-slot-chips"></div>
                     <div class="quick-times-row" data-target="cross">
-                      <span class="muted">Thêm nhanh:</span>
-                      <button type="button" class="mini-chip" data-quick-cross="09:30">+ 09:30</button>
-                      <button type="button" class="mini-chip" data-quick-cross="12:30">+ 12:30</button>
-                      <button type="button" class="mini-chip" data-quick-cross="15:30">+ 15:30</button>
-                      <button type="button" class="mini-chip" data-quick-cross="20:00">+ 20:00</button>
+                      <span class="muted">Chọn nhanh:</span>
+                      <button type="button" class="mini-chip" data-quick-cross="09:00-11:30">+ Sáng (09:00–11:30)</button>
+                      <button type="button" class="mini-chip" data-quick-cross="14:30-17:00">+ Chiều (14:30–17:00)</button>
+                      <button type="button" class="mini-chip" data-quick-cross="19:30-22:00">+ Tối (19:30–22:00)</button>
                     </div>
-                    <div class="slot-add-row">
-                      <div class="time-24-picker">
-                        <select id="cross-hour-24" aria-label="Giờ bình luận chéo"></select>
-                        <span>:</span>
-                        <select id="cross-min-24" aria-label="Phút bình luận chéo"></select>
+                    <div class="slot-add-row range-add-row">
+                      <div class="range-picker-group">
+                        <span class="range-label">Từ</span>
+                        <div class="time-24-picker">
+                          <select id="cross-start-hour-24" aria-label="Giờ bắt đầu cmt chéo"></select>
+                          <span>:</span>
+                          <select id="cross-start-min-24" aria-label="Phút bắt đầu cmt chéo"></select>
+                        </div>
+                        <span class="range-arrow" aria-hidden="true">→</span>
+                        <span class="range-label">Đến</span>
+                        <div class="time-24-picker">
+                          <select id="cross-end-hour-24" aria-label="Giờ kết thúc cmt chéo"></select>
+                          <span>:</span>
+                          <select id="cross-end-min-24" aria-label="Phút kết thúc cmt chéo"></select>
+                        </div>
                       </div>
-                      <input type="hidden" id="cross-slot-new-time" value="09:30" />
-                      <button type="button" class="btn btn-outline btn-sm" id="btn-add-cross-slot">+ Thêm giờ cmt chéo</button>
+                      <input type="hidden" id="cross-slot-new-time" value="09:00-11:30" />
+                      <button type="button" class="btn btn-outline btn-sm" id="btn-add-cross-slot">+ Thêm khoảng giờ</button>
                     </div>
                   </div>
                   <input type="hidden" id="set-cross-slots" />
-                  <span class="help-text">Đặt khung giờ cmt chéo riêng (24h). Nếu để trống, tool tự kiểm tra mỗi 60 phút.</span>
+                  <span class="help-text">Chọn các khoảng giờ cmt chéo riêng trong ngày (tự dừng khi hết giờ). Nếu để trống, tool tự kiểm tra mỗi 60 phút.</span>
                 </div>
 
                 <div class="grid-3 settings-advanced-only hidden">
