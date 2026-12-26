@@ -171,10 +171,24 @@
         <section class="tab-panel" id="tab-groups">
           <header class="page-head">
             <div>
-              <h1>Danh sách nhóm Facebook</h1>
-              <p class="page-sub">Tự quét danh sách nhóm đã tham gia rồi tick chọn, hoặc dán link thủ công</p>
+              <h1>Danh sách nhóm Facebook theo từng tài khoản</h1>
+              <p class="page-sub">Chọn từng nick để quét nhóm &amp; quản lý riêng — nick nào chỉ đăng đúng nhóm của nick đó, hỗ trợ quét &amp; chạy song song</p>
+            </div>
+            <div class="actions-row">
+              <button type="button" class="btn btn-primary" id="btn-scan-all-groups">
+                <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                Quét song song tất cả nick
+              </button>
+              <button type="button" class="btn btn-outline" id="btn-post-account-now">
+                <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                Đăng bài cho nick này
+              </button>
             </div>
           </header>
+
+          <!-- Account Tabs Strip -->
+          <div class="acc-tabs-bar" id="groups-account-tabs" role="tablist" aria-label="Chọn tài khoản để quét và quản lý nhóm"></div>
+          <div class="isolation-strip hidden" id="groups-active-banner"></div>
 
           <div class="card">
             <div class="card-head">
@@ -183,8 +197,8 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                 </div>
                 <div>
-                  <h2>Quét tự động nhóm đã tham gia</h2>
-                  <p class="muted">Tool sẽ mở Facebook của nick được chọn, tải toàn bộ nhóm đã tham gia để bạn tick</p>
+                  <h2 id="scan-card-title">Quét tự động nhóm đã tham gia</h2>
+                  <p class="muted">Mỗi nick có danh sách quét riêng và có thể bấm quét song song nhiều nick cùng lúc mà không lẫn lộn</p>
                 </div>
               </div>
             </div>

@@ -201,3 +201,59 @@ test('runAutoBump bumps 1 eligible post per group per day within 24h & 6h idle',
   assert.equal(store.getDailyStats('a1', '2026-12-16').replies, 0);
   assert.equal(store.getDailyStats('a1', '2026-12-16').bumps, 1);
 });
+
+test('runDailyPostSlot runs accounts in parallel and strictly posts each account ONLY to its own groups', async () => {
+  const { store, browserManager, queue } = await setupWorkflowEnv();
+  store.updateSettings({ accountStaggerMinSec: 0, accountStaggerMaxSec: 0 });
+
+  store.addGroup({ url: 'https://www.facebook.com/groups/acc1-only-1', accountId: 'a1', name: 'Nhóm Acc 1A' });
+  store.addGroup({ url: 'https://www.facebook.com/groups/acc1-only-2', accountId: 'a1', name: 'Nhóm Acc 1B' });
+  store.addGroup({ url: 'https://www.facebook.com/groups/acc2-only-1', accountId: 'a2', name: 'Nhóm Acc 2A' });
+  store.addGroup({ url: 'https://www.facebook.com/groups/acc2-only-2', accountId: 'a2', name: 'Nhóm Acc 2B' });
+
+  const postedByAccount = { a1: [], a2: [] };
+  let activeConcurrent = 0;
+  let maxConcurrent = 0;
+
+  const adapter = {
+    postDiscussionToGroup: async (page, groupUrl) => {
+      activeConcurrent += 1;
+      maxConcurrent = Math.max(maxConcurrent, activeConcurrent);
+      await new Promise((r) => setTimeout(r, 25));
+      postedByAccount[page.accountId].push(groupUrl);
+      activeConcurrent -= 1;
+      return { status: 'TRACKED', postUrl: `${groupUrl}/posts/999` };
+    },
+  };
+
+  let fakeNow = new Date(2026, 11, 27, 8, 30, 0).getTime();
+  const wf = new WorkflowRunner({
+    store,
+    browserManager,
+    adapter,
+    queue,
+    sleep: async () => {},
+    rng: () => 0.5,
+    now: () => fakeNow,
+  });
+
+  const res = await wf.runDailyPostSlot('08:30');
+  assert.equal(res.posted, 4);
+  assert.equal(maxConcurrent, 2, 'Both accounts should post concurrently in parallel');
+  assert.deepEqual(postedByAccount.a1.sort(), [
+    'https://www.facebook.com/groups/acc1-only-1',
+    'https://www.facebook.com/groups/acc1-only-2',
+  ]);
+  assert.deepEqual(postedByAccount.a2.sort(), [
+    'https://www.facebook.com/groups/acc2-only-1',
+    'https://www.facebook.com/groups/acc2-only-2',
+  ]);
+
+  // Advance to 14:00 slot; scoped single-account manual post must NOT touch other accounts
+  fakeNow = new Date(2026, 11, 27, 14, 0, 0).getTime();
+  postedByAccount.a1.length = 0;
+  postedByAccount.a2.length = 0;
+  await wf.runDailyPostSlot('14:00', { manual: true, accountId: 'a1' });
+  assert.equal(postedByAccount.a1.length, 2);
+  assert.equal(postedByAccount.a2.length, 0, 'Scoped accountId post must NOT post for a2');
+});

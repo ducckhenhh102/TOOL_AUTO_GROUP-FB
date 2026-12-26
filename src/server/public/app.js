@@ -1,8 +1,8 @@
 let state = null;
 let currentSlots = ['08:30', '14:00', '19:30'];
 let currentBumpSlots = [];
-let scannedGroups = [];
-let scannedSelected = new Set();
+let activeGroupAccountTab = '';
+const scannedByAccount = new Map();
 let draftTemplateImages = [];
 let addingImageTemplateId = null;
 const openProxyEditors = new Set();
@@ -708,8 +708,106 @@ function renderAccounts() {
   populateAccountSelect('manual-post-account', fallbackOpt);
 }
 
+function getAccountScanState(accountId) {
+  if (!accountId) return { groups: [], selected: new Set(), status: '', scanning: false };
+  if (!scannedByAccount.has(accountId)) {
+    scannedByAccount.set(accountId, { groups: [], selected: new Set(), status: '', scanning: false });
+  }
+  return scannedByAccount.get(accountId);
+}
+
+window.selectGroupAccountTab = (accountId) => {
+  activeGroupAccountTab = accountId || '';
+  filterState.groups = activeGroupAccountTab;
+  if (activeGroupAccountTab) {
+    const scanSel = document.getElementById('scan-group-account');
+    const bulkSel = document.getElementById('bulk-group-account');
+    if (scanSel) scanSel.value = activeGroupAccountTab;
+    if (bulkSel) bulkSel.value = activeGroupAccountTab;
+  }
+  if (state) renderGroups();
+};
+
+function renderGroupAccountTabs() {
+  const bar = document.getElementById('groups-account-tabs');
+  const banner = document.getElementById('groups-active-banner');
+  const postAccBtn = document.getElementById('btn-post-account-now');
+  const scanTitle = document.getElementById('scan-card-title');
+  if (!bar) return;
+
+  const accounts = state?.accounts || [];
+  if (accounts.length === 0) {
+    activeGroupAccountTab = '';
+    bar.innerHTML = '<div class="muted">Chưa có tài khoản Facebook nào. Hãy sang mục <b>Tài khoản</b> để thêm nick trước.</div>';
+    if (banner) banner.classList.add('hidden');
+    if (postAccBtn) postAccBtn.disabled = true;
+    return;
+  }
+
+  // Default to the 1st account if nothing selected yet (or selected account was deleted)
+  if (activeGroupAccountTab && activeGroupAccountTab !== '__ALL__' && !accounts.some((a) => a.id === activeGroupAccountTab)) {
+    activeGroupAccountTab = accounts[0].id;
+  } else if (!activeGroupAccountTab) {
+    activeGroupAccountTab = accounts[0].id;
+  }
+
+  const isAllView = activeGroupAccountTab === '__ALL__';
+  filterState.groups = isAllView ? '' : activeGroupAccountTab;
+
+  // Keep selects synced to active account tab
+  const selectedAccId = isAllView ? (document.getElementById('scan-group-account')?.value || accounts[0].id) : activeGroupAccountTab;
+  const scanSel = document.getElementById('scan-group-account');
+  const bulkSel = document.getElementById('bulk-group-account');
+  if (scanSel && selectedAccId && accounts.some((a) => a.id === selectedAccId)) scanSel.value = selectedAccId;
+  if (bulkSel && selectedAccId && accounts.some((a) => a.id === selectedAccId)) bulkSel.value = selectedAccId;
+
+  const totalGroups = state.groups.length;
+  bar.innerHTML = [
+    ...accounts.map((a) => {
+      const accGroups = state.groups.filter((g) => g.accountId === a.id);
+      const enabledCnt = accGroups.filter((g) => g.enabled !== false).length;
+      const scanState = getAccountScanState(a.id);
+      const isActive = activeGroupAccountTab === a.id;
+      return `
+        <button type="button" class="acc-tab-btn ${isActive ? 'active' : ''}" role="tab" aria-selected="${isActive}" data-acc-tab="${esc(a.id)}" onclick="selectGroupAccountTab(this.dataset.accTab)">
+          <span class="acc-tab-avatar">${esc(getInitials(a.name))}</span>
+          <span>${esc(a.name)}</span>
+          <span class="acc-tab-count" title="${enabledCnt} nhóm đang bật / ${accGroups.length} nhóm">${enabledCnt}/${accGroups.length}</span>
+          ${scanState.scanning ? '<span class="acc-tab-scanning">⏳ Đang quét</span>' : ''}
+        </button>`;
+    }),
+    `<button type="button" class="acc-tab-btn ${isAllView ? 'active' : ''}" role="tab" aria-selected="${isAllView}" data-acc-tab="__ALL__" onclick="selectGroupAccountTab('__ALL__')">
+      <span>Tất cả nick</span>
+      <span class="acc-tab-count">${totalGroups}</span>
+    </button>`,
+  ].join('');
+
+  const activeAcc = accounts.find((a) => a.id === selectedAccId);
+  if (scanTitle) {
+    scanTitle.textContent = activeAcc
+      ? `Quét nhóm đã tham gia của "${activeAcc.name}"`
+      : 'Quét tự động nhóm đã tham gia';
+  }
+  if (postAccBtn) {
+    postAccBtn.disabled = !activeAcc;
+    postAccBtn.title = activeAcc ? `Chỉ chạy đăng bài cho ${activeAcc.name} vào các nhóm của nick này` : '';
+  }
+  if (banner) {
+    if (!isAllView && activeAcc) {
+      banner.classList.remove('hidden');
+      banner.innerHTML = `
+        <span>🔒 Đang quản lý riêng cho <b>${esc(activeAcc.name)}</b> — khi chạy song song, nick này <b>chỉ đăng bài vào đúng danh sách nhóm bên dưới</b>, tuyệt đối không đăng sang nhóm của nick khác.</span>
+      `;
+    } else {
+      banner.classList.add('hidden');
+    }
+  }
+}
+
 function renderGroups() {
+  renderGroupAccountTabs();
   filterState.groups = populateAccountFilter('groups-filter-account', filterState.groups);
+  renderScannedGroups();
   const accMap = new Map(state.accounts.map((a) => [a.id, a.name]));
   const dupSet = new Set(state.duplicateGroupUrls || []);
   const q = filterState.groupsQuery.trim().toLowerCase();
@@ -1456,7 +1554,19 @@ document.getElementById('form-add-account').onsubmit = async (e) => {
 };
 
 document.getElementById('groups-filter-account').addEventListener('change', (e) => {
-  filterState.groups = e.target.value;
+  const val = e.target.value;
+  activeGroupAccountTab = val || '__ALL__';
+  filterState.groups = val;
+  if (state) renderGroups();
+});
+document.getElementById('scan-group-account').addEventListener('change', (e) => {
+  const val = e.target.value;
+  if (val) {
+    activeGroupAccountTab = val;
+    filterState.groups = val;
+    const bulkSel = document.getElementById('bulk-group-account');
+    if (bulkSel) bulkSel.value = val;
+  }
   if (state) renderGroups();
 });
 const groupsSearchEl = document.getElementById('groups-search-input');
@@ -1485,23 +1595,36 @@ document.getElementById('form-bulk-groups').onsubmit = async (e) => {
   showToast(`Đã thêm ${res.added.length} nhóm mới`);
 };
 
+function getActiveScanAccountId() {
+  if (activeGroupAccountTab && activeGroupAccountTab !== '__ALL__') return activeGroupAccountTab;
+  return document.getElementById('scan-group-account')?.value || '';
+}
+
 function renderScannedGroups() {
+  const accountId = getActiveScanAccountId();
+  const scanState = getAccountScanState(accountId);
   const panel = document.getElementById('scanned-groups-panel');
   const listEl = document.getElementById('scanned-groups-list');
   const importBtn = document.getElementById('btn-scan-import');
+  const scanBtn = document.getElementById('btn-scan-groups');
+  const statusEl = document.getElementById('scan-groups-status');
   const query = (document.getElementById('scanned-groups-search').value || '').trim().toLowerCase();
 
-  if (scannedGroups.length === 0) {
+  if (scanBtn) scanBtn.disabled = !accountId || scanState.scanning;
+  if (statusEl) statusEl.textContent = scanState.status || '';
+
+  if (scanState.groups.length === 0) {
     panel.classList.add('hidden');
     return;
   }
   panel.classList.remove('hidden');
 
-  const filtered = scannedGroups.filter(
+  const filtered = scanState.groups.filter(
     (g) => !query || g.name.toLowerCase().includes(query) || g.url.toLowerCase().includes(query)
   );
-  importBtn.textContent = `Thêm (${scannedSelected.size}) nhóm đã tick`;
-  importBtn.disabled = scannedSelected.size === 0;
+  const accName = state?.accounts?.find((a) => a.id === accountId)?.name || 'nick này';
+  importBtn.textContent = `Thêm (${scanState.selected.size}) nhóm vào ${accName}`;
+  importBtn.disabled = scanState.selected.size === 0;
 
   if (filtered.length === 0) {
     listEl.innerHTML = '<div class="muted">Không tìm thấy nhóm phù hợp.</div>';
@@ -1510,12 +1633,17 @@ function renderScannedGroups() {
 
   listEl.innerHTML = filtered
     .map((g) => {
-      const checked = scannedSelected.has(g.url);
+      const checked = scanState.selected.has(g.url);
+      const others = Array.isArray(g.usedByOtherAccounts) ? g.usedByOtherAccounts : [];
       return `
       <label class="scanned-item ${checked ? 'selected' : ''} ${g.alreadyAdded ? 'added' : ''}">
-        <input type="checkbox" ${checked ? 'checked' : ''} ${g.alreadyAdded ? 'disabled' : ''} data-url="${esc(g.url)}" onchange="toggleScannedGroup(this.dataset.url, this.checked)" />
+        <input type="checkbox" ${checked ? 'checked' : ''} ${g.alreadyAdded ? 'disabled' : ''} data-acc="${esc(accountId)}" data-url="${esc(g.url)}" onchange="toggleScannedGroup(this.dataset.acc, this.dataset.url, this.checked)" />
         <div class="scanned-info">
-          <div class="scanned-name">${esc(g.name)} ${g.alreadyAdded ? '<span class="badge badge-muted">Đã có</span>' : ''}</div>
+          <div class="scanned-name">
+            ${esc(g.name)}
+            ${g.alreadyAdded ? '<span class="badge badge-muted">Đã có</span>' : ''}
+            ${others.length > 0 ? `<span class="badge-dup">⚠ Đang bật ở: ${esc(others.join(', '))}</span>` : ''}
+          </div>
           <div class="scanned-url">${esc(g.url)}</div>
         </div>
       </label>`;
@@ -1523,61 +1651,104 @@ function renderScannedGroups() {
     .join('');
 }
 
-window.toggleScannedGroup = (url, checked) => {
-  if (checked) scannedSelected.add(url);
-  else scannedSelected.delete(url);
+window.toggleScannedGroup = (accountId, url, checked) => {
+  const scanState = getAccountScanState(accountId);
+  if (checked) scanState.selected.add(url);
+  else scanState.selected.delete(url);
   renderScannedGroups();
 };
 
 document.getElementById('scanned-groups-search').oninput = () => renderScannedGroups();
 
 document.getElementById('btn-scan-select-all').onclick = () => {
-  for (const g of scannedGroups) {
-    if (!g.alreadyAdded) scannedSelected.add(g.url);
+  const scanState = getAccountScanState(getActiveScanAccountId());
+  for (const g of scanState.groups) {
+    if (!g.alreadyAdded) scanState.selected.add(g.url);
   }
   renderScannedGroups();
 };
 
 document.getElementById('btn-scan-clear-all').onclick = () => {
-  scannedSelected.clear();
+  const scanState = getAccountScanState(getActiveScanAccountId());
+  scanState.selected.clear();
   renderScannedGroups();
 };
 
-document.getElementById('btn-scan-groups').onclick = async () => {
-  const accountId = document.getElementById('scan-group-account').value;
-  if (!accountId) return showToast('Vui lòng thêm và đăng nhập tài khoản trước');
-  const btn = document.getElementById('btn-scan-groups');
-  const status = document.getElementById('scan-groups-status');
-  btn.disabled = true;
-  status.textContent = 'Đang mở Chrome cuộn và quét toàn bộ nhóm đã tham gia... (có thể mất 15–60 giây nếu nick vào nhiều nhóm)';
+async function scanAccountGroups(accountId) {
+  const acc = state?.accounts?.find((a) => a.id === accountId);
+  if (!accountId || !acc) return showToast('Vui lòng thêm và đăng nhập tài khoản trước');
+  const scanState = getAccountScanState(accountId);
+  if (scanState.scanning) return;
+
+  scanState.scanning = true;
+  scanState.status = `Đang mở Chrome cuộn và quét toàn bộ nhóm của "${acc.name}"... (có thể mất 15–60 giây)`;
+  renderGroupAccountTabs();
+  renderScannedGroups();
+
   try {
-    const res = await api(`/api/accounts/${accountId}/scan-groups`, 'POST');
-    scannedGroups = res.groups || [];
-    scannedSelected.clear();
-    status.textContent = `Đã tìm thấy ${scannedGroups.length} nhóm. Hãy tick chọn các nhóm bạn muốn đăng bài.`;
-    renderScannedGroups();
-    if (scannedGroups.length === 0) {
-      showToast('Không tìm thấy nhóm nào — hãy kiểm tra xem nick đã đăng nhập Facebook chưa');
+    const res = await api(`/api/accounts/${encodeURIComponent(accountId)}/scan-groups`, 'POST');
+    scanState.groups = res.groups || [];
+    scanState.selected.clear();
+    scanState.status = `Đã tìm thấy ${scanState.groups.length} nhóm của "${acc.name}". Hãy tick chọn các nhóm muốn đăng bài.`;
+    if (scanState.groups.length === 0) {
+      showToast(`Không tìm thấy nhóm nào cho "${acc.name}" — hãy kiểm tra nick đã đăng nhập chưa`);
+    } else {
+      showToast(`Đã quét xong ${scanState.groups.length} nhóm cho "${acc.name}"!`);
     }
   } catch (err) {
-    status.textContent = '';
-    showToast(err.message);
+    scanState.status = `Lỗi quét nhóm: ${err.message}`;
+    showToast(`[${acc.name}] ${err.message}`);
+  } finally {
+    scanState.scanning = false;
+    renderGroupAccountTabs();
+    renderScannedGroups();
+  }
+}
+
+document.getElementById('btn-scan-groups').onclick = () => {
+  const accountId = getActiveScanAccountId();
+  if (!accountId) return showToast('Vui lòng thêm và đăng nhập tài khoản trước');
+  scanAccountGroups(accountId);
+};
+
+document.getElementById('btn-scan-all-groups').onclick = async () => {
+  const eligible = (state?.accounts || []).filter(
+    (a) => a.enabled !== false && a.status !== 'NOT_LOGGED_IN' && a.status !== 'NEEDS_ATTENTION'
+  );
+  if (eligible.length === 0) {
+    return showToast('Chưa có tài khoản nào sẵn sàng (đã đăng nhập) để quét song song');
+  }
+  const btn = document.getElementById('btn-scan-all-groups');
+  btn.disabled = true;
+  showToast(`Đang quét song song nhóm cho ${eligible.length} tài khoản...`);
+  try {
+    await Promise.allSettled(eligible.map((a) => scanAccountGroups(a.id)));
   } finally {
     btn.disabled = false;
   }
 };
 
+document.getElementById('btn-post-account-now').onclick = async () => {
+  const accountId = getActiveScanAccountId();
+  const acc = state?.accounts?.find((a) => a.id === accountId);
+  if (!accountId || !acc) return showToast('Vui lòng chọn 1 tài khoản cụ thể');
+  await api('/api/actions/post-now', 'POST', { accountId });
+  showToast(`Đã đưa lệnh đăng bài riêng cho "${acc.name}" vào hàng đợi`);
+};
+
 document.getElementById('btn-scan-import').onclick = async () => {
-  const accountId = document.getElementById('scan-group-account').value;
-  const items = scannedGroups.filter((g) => scannedSelected.has(g.url));
-  if (items.length === 0) return;
+  const accountId = getActiveScanAccountId();
+  const scanState = getAccountScanState(accountId);
+  const items = scanState.groups.filter((g) => scanState.selected.has(g.url));
+  if (!accountId || items.length === 0) return;
   const res = await api('/api/groups/bulk', 'POST', { accountId, items });
-  for (const g of scannedGroups) {
-    if (scannedSelected.has(g.url)) g.alreadyAdded = true;
+  for (const g of scanState.groups) {
+    if (scanState.selected.has(g.url)) g.alreadyAdded = true;
   }
-  scannedSelected.clear();
+  scanState.selected.clear();
   renderScannedGroups();
-  showToast(`Đã thêm ${res.added.length} nhóm đã tick!`);
+  const accName = state?.accounts?.find((a) => a.id === accountId)?.name || 'tài khoản';
+  showToast(`Đã thêm ${res.added.length} nhóm vào "${accName}"!`);
 };
 
 document.getElementById('btn-preview-spintax').onclick = async () => {

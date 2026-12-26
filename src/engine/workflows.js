@@ -140,14 +140,16 @@ export class WorkflowRunner {
     return this._interruptibleSleep(accountId, staggerMs);
   }
 
-  async runDailyPostSlot(slot, { manual = false } = {}) {
+  async runDailyPostSlot(slot, { manual = false, accountId = null } = {}) {
     const settings = this.store.getSettings();
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
     const effectiveSlot = this._resolveEffectiveSlot(slot, manual, nowMs, settings.dailyPostSlots || []);
-    const accounts = this._activeAccounts();
+    let accounts = this._activeAccounts();
+    if (accountId) {
+      accounts = accounts.filter((a) => a.id === accountId);
+    }
     const staggeredAccounts = this._orderAndStaggerAccounts(accounts, settings, manual);
-    const groups = this.store.listGroups();
     const postTemplates = this.store.listTemplates('post');
     const summary = { posted: 0, pending: 0, skipped: 0 };
 
@@ -164,9 +166,12 @@ export class WorkflowRunner {
           label: `Đăng bài lượt ${effectiveSlot}`,
           run: async () => {
             const completedKeys = this.store.getCompletedSlotKeys();
-            const rawDue = selectDueGroupsForSlot(groups, acc.id, dateKey, effectiveSlot, completedKeys, this.rng);
+            // Strictly scope to ONLY groups owned by this exact account
+            const accOwnGroups = this.store.listGroups().filter((g) => g.accountId === acc.id && g.enabled !== false);
+            const rawDue = selectDueGroupsForSlot(accOwnGroups, acc.id, dateKey, effectiveSlot, completedKeys, this.rng);
             const seenUrls = new Set();
             const dueGroups = rawDue.filter((g) => {
+              if (!g || g.accountId !== acc.id) return false;
               const norm = normalizeGroupUrl(g.url) || g.url;
               if (seenUrls.has(norm)) return false;
               seenUrls.add(norm);
@@ -180,6 +185,7 @@ export class WorkflowRunner {
               for (let i = 0; i < dueGroups.length; i++) {
                 if (this._isInterrupted(acc.id)) break;
                 const grp = dueGroups[i];
+                if (!grp || grp.accountId !== acc.id) continue;
                 const normUrl = normalizeGroupUrl(grp.url) || grp.url;
                 const lockKey = `${acc.id}:${normUrl}:${dateKey}:${effectiveSlot}`;
                 if (
@@ -827,6 +833,7 @@ export class WorkflowRunner {
               for (let i = 0; i < candidates.length; i++) {
                 if (this._isInterrupted(acc.id)) break;
                 const { grp, post } = candidates[i];
+                if (!grp || grp.accountId !== acc.id || !post || post.accountId !== acc.id) continue;
                 if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'bump', settings)) {
                   this.store.addLog({
                     level: 'warn',

@@ -412,15 +412,28 @@ export function createHttpServer({
               { headless: store.getSettings().headless },
               (page) => adapter.scanJoinedGroups(page)
             );
+            const allAccountsMap = new Map(store.listAccounts().map((a) => [a.id, a.name]));
+            const allGroups = store.listGroups();
             const existingUrls = new Set(
-              store
-                .listGroups()
+              allGroups
                 .filter((g) => g.accountId === id)
                 .map((g) => g.url)
             );
-            const groups = scanned.map((g) => ({ ...g, alreadyAdded: existingUrls.has(g.url) }));
+            const otherAccByUrl = new Map();
+            for (const g of allGroups) {
+              if (g.accountId === id || g.enabled === false) continue;
+              const ownerName = allAccountsMap.get(g.accountId) || g.accountId;
+              const list = otherAccByUrl.get(g.url) || [];
+              if (!list.includes(ownerName)) list.push(ownerName);
+              otherAccByUrl.set(g.url, list);
+            }
+            const groups = scanned.map((g) => ({
+              ...g,
+              alreadyAdded: existingUrls.has(g.url),
+              usedByOtherAccounts: otherAccByUrl.get(g.url) || [],
+            }));
             store.addLog({ level: 'info', accountId: id, message: `Đã quét được ${groups.length} nhóm Facebook đã tham gia.` });
-            return sendJson(res, 200, { ok: true, groups });
+            return sendJson(res, 200, { ok: true, accountId: id, groups });
           } catch (err) {
             if (err.code === 'CHECKPOINT' || err.code === 'LOGGED_OUT') {
               store.setAccountStatus(id, 'NEEDS_ATTENTION', err.message);
@@ -433,14 +446,20 @@ export function createHttpServer({
       // Groups
       if (method === 'POST' && pathname === '/api/groups') {
         const body = await readBody(req);
+        if (!body.accountId || !store.getAccount(body.accountId)) {
+          return sendJson(res, 400, { error: 'Vui lòng chọn tài khoản hợp lệ cho nhóm này' });
+        }
         const created = store.addGroup(body);
         if (!created) return sendJson(res, 400, { error: 'Link nhóm Facebook không hợp lệ' });
         return sendJson(res, 201, created);
       }
       if (method === 'POST' && pathname === '/api/groups/bulk') {
         const body = await readBody(req);
+        if (!body.accountId || !store.getAccount(body.accountId)) {
+          return sendJson(res, 400, { error: 'Vui lòng chọn tài khoản hợp lệ trước khi thêm nhóm' });
+        }
         const entries = Array.isArray(body.items) && body.items.length > 0 ? body.items : parseBulkGroupUrls(body.rawText || '');
-        const added = store.addGroupsBulk(entries, body.accountId || '');
+        const added = store.addGroupsBulk(entries, body.accountId);
         return sendJson(res, 201, { added, totalParsed: entries.length });
       }
       const grpMatch = pathname.match(/^\/api\/groups\/([^/]+)$/);
@@ -555,7 +574,7 @@ export function createHttpServer({
       if (method === 'POST' && pathname === '/api/actions/post-now') {
         const body = await readBody(req).catch(() => ({}));
         const slot = body.slot || `manual-${Date.now()}`;
-        workflows.runDailyPostSlot(slot, { manual: true }).catch(() => {});
+        workflows.runDailyPostSlot(slot, { manual: true, accountId: body.accountId || null }).catch(() => {});
         return sendJson(res, 202, { ok: true });
       }
       if (method === 'POST' && pathname === '/api/actions/scan-comments') {
