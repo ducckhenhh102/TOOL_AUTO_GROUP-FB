@@ -24,6 +24,29 @@ function normalizeUrlBase(url) {
   return String(url || '').split('?')[0].replace(/\/+$/, '').toLowerCase();
 }
 
+function toCanonicalPostScanUrl(rawHref) {
+  if (!rawHref || typeof rawHref !== 'string') return '';
+  let parsed;
+  try {
+    parsed = new URL(rawHref);
+  } catch {
+    return rawHref;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === '127.0.0.1' || host === 'localhost') return rawHref;
+  const grp = normalizeGroupUrl(rawHref);
+  if (!grp) return rawHref;
+  const pathPid = parsed.pathname.match(/\/(?:posts|permalink)\/(\d+)/i)?.[1] || '';
+  const paramPid =
+    parsed.searchParams.get('post_id') ||
+    parsed.searchParams.get('multi_permalinks')?.split(',')[0]?.trim() ||
+    '';
+  const pid = pathPid || (/^\d+$/.test(paramPid) ? paramPid : '');
+  if (!pid) return rawHref;
+  const cid = parsed.searchParams.get('comment_id') || '';
+  return cid ? `${grp}/posts/${pid}/?comment_id=${encodeURIComponent(cid)}` : `${grp}/posts/${pid}/`;
+}
+
 /**
  * Coordinates the 3 core Facebook automation workflows across accounts.
  */
@@ -495,7 +518,8 @@ export class WorkflowRunner {
                 if (res.promoted) summary.promoted += 1;
               }
 
-              const accPosts = this.store.listPosts().filter((p) => p.accountId === acc.id && p.status === 'TRACKED' && p.postUrl);
+              const allAccPosts = this.store.listPosts().filter((p) => p.accountId === acc.id && p.postUrl);
+              const accPosts = allAccPosts.filter((p) => p.status === 'TRACKED');
               const enabledGroups = this.store.listGroups().filter((g) => g.accountId === acc.id && g.enabled !== false);
               const repliedSet = this.store.getRepliedKeySet();
               const targetPostsMap = new Map();
@@ -509,10 +533,12 @@ export class WorkflowRunner {
                 const notifGroup = normalizeGroupUrl(notif.href);
                 const isStrictOwnPost = isOwnPostCommentNotification(notif.href, notif.text);
 
-                // 1. Check posts already tracked by this account
-                let matchedPost = accPosts.find(
+                // 1. Check posts already known for this account (if user manually STOPPED a post, do not re-create it)
+                const anyKnownPost = allAccPosts.find(
                   (p) => normalizeUrlBase(p.postUrl) === notifBase || (notifPid && extractPostNumericId(p.postUrl) === notifPid)
                 );
+                if (anyKnownPost && anyKnownPost.status === 'STOPPED') continue;
+                let matchedPost = anyKnownPost && anyKnownPost.status === 'TRACKED' ? anyKnownPost : null;
 
                 // Reject explicitly non-own-post notifications (e.g. group_comment_follow / other author)
                 if (!matchedPost && !isStrictOwnPost) continue;
@@ -545,14 +571,18 @@ export class WorkflowRunner {
                           status: 'TRACKED',
                           createdAt: this.now(),
                         },
-                        scanUrl: notif.href,
+                        scanUrl: toCanonicalPostScanUrl(notif.href),
                       });
                     }
                   }
                 }
 
                 if (matchedPost) {
-                  targetPostsMap.set(matchedPost.id, { post: matchedPost, pendingCreate: null, scanUrl: notif.href });
+                  targetPostsMap.set(matchedPost.id, {
+                    post: matchedPost,
+                    pendingCreate: null,
+                    scanUrl: toCanonicalPostScanUrl(notif.href),
+                  });
                 }
               }
 
@@ -712,13 +742,15 @@ export class WorkflowRunner {
         if (!hasQuota(this.store.getDailyStats(accountId, dateKey), 'reply', settings)) return;
 
         const notifGroup = normalizeGroupUrl(notif.href);
-        const accPosts = this.store.listPosts().filter((p) => p.accountId === accountId && p.status === 'TRACKED' && p.postUrl);
+        const allAccPosts = this.store.listPosts().filter((p) => p.accountId === accountId && p.postUrl);
         const enabledGroups = this.store.listGroups().filter((g) => g.accountId === accountId && g.enabled !== false);
 
-        let post = accPosts.find((p) => {
+        const anyKnown = allAccPosts.find((p) => {
           if (notifPid && String(p.postUrl || '').includes(notifPid)) return true;
           return normalizeUrlBase(p.postUrl) === normalizeUrlBase(notif.href);
         });
+        if (anyKnown && anyKnown.status === 'STOPPED') return;
+        let post = anyKnown && anyKnown.status === 'TRACKED' ? anyKnown : null;
 
         let pendingCreate = null;
         if (!post && notifGroup && notifPid) {
@@ -737,18 +769,19 @@ export class WorkflowRunner {
         }
         if (!post && !pendingCreate) return;
 
-        const targetLabel = post?.groupName || pendingCreate?.groupName || post?.postUrl || notif.href;
+        const canonicalScanUrl = toCanonicalPostScanUrl(notif.href);
+        const targetLabel = post?.groupName || pendingCreate?.groupName || post?.postUrl || canonicalScanUrl;
         this.store.addLog({
           level: 'info',
           accountId,
           flow: 'reply',
-          message: `Real-time: Phát hiện bình luận mới tại "${targetLabel}", đang kiểm tra tác giả bài viết...`,
+          message: `Real-time: Phát hiện bình luận mới tại "${targetLabel}", đang kiểm tra bình luận...`,
         });
 
         await this.browserManager.withAccountPage(accountId, { headless: settings.headless }, async (page) => {
           let alreadyNavigated = false;
           if (!post || !post.slotKey) {
-            const ownership = await this._verifyOwnPostOnPage(page, acc, notif.href, {
+            const ownership = await this._verifyOwnPostOnPage(page, acc, canonicalScanUrl, {
               expectedSnippet: post?.contentSnippet || '',
             });
             alreadyNavigated = Boolean(ownership.navigated);
@@ -772,7 +805,7 @@ export class WorkflowRunner {
           }
           if (!post) return;
 
-          const comments = await this.adapter.extractPostComments(page, notif.href, {
+          const comments = await this.adapter.extractPostComments(page, canonicalScanUrl, {
             fast: true,
             alreadyOnPage: alreadyNavigated,
           });
@@ -791,7 +824,7 @@ export class WorkflowRunner {
             this.store.markTemplateUsed('reply', picked.id);
             const imagePaths = await this._resolveTemplateImages(picked.images, { single: true });
 
-            const ok = await this.adapter.replyToComment(page, notif.href, c, picked.renderedText, {
+            const ok = await this.adapter.replyToComment(page, canonicalScanUrl, c, picked.renderedText, {
               alreadyOnPage: true,
               imagePaths,
             });

@@ -281,7 +281,10 @@ export class FacebookAdapter {
   }
 
   async detectPostAuthor(page, { targetUrl = '', expectedSnippet = '', expectedAuthorName = '', expectedAuthorUrl = '' } = {}) {
-    const pidMatch = String(targetUrl || '').match(/\/(?:posts|permalink)\/(\d+)/i);
+    const rawTarget = String(targetUrl || '');
+    const pidMatch =
+      rawTarget.match(/\/(?:posts|permalink)\/(\d+)/i) ||
+      rawTarget.match(/[?&](?:post_id|multi_permalinks|story_fbid)=(\d+)/i);
     const targetPid = pidMatch?.[1] || '';
     const normSnippet = normalizeText(expectedSnippet).slice(0, 28);
     const normExpName = normalizeText(expectedAuthorName);
