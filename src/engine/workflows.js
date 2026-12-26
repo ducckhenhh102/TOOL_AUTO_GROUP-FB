@@ -587,19 +587,27 @@ export class WorkflowRunner {
                 const { scanUrl, pendingCreate } = entry;
                 let { post } = entry;
 
-                const ownership = await this._verifyOwnPostOnPage(page, acc, scanUrl);
-                if (!ownership.allowed) {
-                  if (post) {
-                    this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
-                  }
-                  const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
-                  this.store.addLog({
-                    level: 'warn',
-                    accountId: acc.id,
-                    flow: 'reply',
-                    message: `Chặn trả lời: bài viết là của "${otherAuthor}", không phải của "${acc.name}"${post ? ' — đã ngừng theo dõi bài này' : ''}.`,
+                // Posts published directly by our own tool (non-empty slotKey) are already verified as own posts;
+                // skip brittle DOM author scraping that can misread Facebook sidebar contacts.
+                let alreadyNavigated = false;
+                if (!post || !post.slotKey) {
+                  const ownership = await this._verifyOwnPostOnPage(page, acc, scanUrl, {
+                    expectedSnippet: post?.contentSnippet || '',
                   });
-                  continue;
+                  alreadyNavigated = Boolean(ownership.navigated);
+                  if (!ownership.allowed) {
+                    if (post && ownership.status === 'mismatch') {
+                      this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
+                    }
+                    const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
+                    this.store.addLog({
+                      level: 'warn',
+                      accountId: acc.id,
+                      flow: 'reply',
+                      message: `Chặn trả lời: bài viết là của "${otherAuthor}", không phải của "${acc.name}"${post && ownership.status === 'mismatch' ? ' — đã ngừng theo dõi bài này' : ''}.`,
+                    });
+                    continue;
+                  }
                 }
 
                 if (!post && pendingCreate) {
@@ -608,7 +616,7 @@ export class WorkflowRunner {
                 }
                 if (!post) continue;
 
-                const comments = await this.adapter.extractPostComments(page, scanUrl, { alreadyOnPage: ownership.navigated });
+                const comments = await this.adapter.extractPostComments(page, scanUrl, { alreadyOnPage: alreadyNavigated });
                 foundComments += comments.length;
                 this.store.updatePost(post.id, { lastScannedAt: this.now() });
                 let currentReplyCount = post.replyCount || 0;
@@ -737,19 +745,25 @@ export class WorkflowRunner {
         });
 
         await this.browserManager.withAccountPage(accountId, { headless: settings.headless }, async (page) => {
-          const ownership = await this._verifyOwnPostOnPage(page, acc, notif.href);
-          if (!ownership.allowed) {
-            if (post) {
-              this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
-            }
-            const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
-            this.store.addLog({
-              level: 'warn',
-              accountId,
-              flow: 'reply',
-              message: `Real-time: Chặn trả lời vì bài viết là của "${otherAuthor}", không phải bài của "${acc.name}".`,
+          let alreadyNavigated = false;
+          if (!post || !post.slotKey) {
+            const ownership = await this._verifyOwnPostOnPage(page, acc, notif.href, {
+              expectedSnippet: post?.contentSnippet || '',
             });
-            return;
+            alreadyNavigated = Boolean(ownership.navigated);
+            if (!ownership.allowed) {
+              if (post && ownership.status === 'mismatch') {
+                this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
+              }
+              const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
+              this.store.addLog({
+                level: 'warn',
+                accountId,
+                flow: 'reply',
+                message: `Real-time: Chặn trả lời vì bài viết là của "${otherAuthor}", không phải bài của "${acc.name}".`,
+              });
+              return;
+            }
           }
 
           if (!post && pendingCreate) {
@@ -759,7 +773,7 @@ export class WorkflowRunner {
 
           const comments = await this.adapter.extractPostComments(page, notif.href, {
             fast: true,
-            alreadyOnPage: ownership.navigated,
+            alreadyOnPage: alreadyNavigated,
           });
           this.store.updatePost(post.id, { lastScannedAt: this.now() });
           let currentReplyCount = post.replyCount || 0;
@@ -862,19 +876,26 @@ export class WorkflowRunner {
                   break;
                 }
 
-                const ownership = await this._verifyOwnPostOnPage(page, acc, post.postUrl, {
-                  expectedSnippet: post.contentSnippet || '',
-                });
-                if (!ownership.allowed) {
-                  this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
-                  const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
-                  this.store.addLog({
-                    level: 'warn',
-                    accountId: acc.id,
-                    flow: 'bump',
-                    message: `Chặn bình luận lại: bài tại "${grp.name}" là của "${otherAuthor}", không phải bài của "${acc.name}" — đã tự ngừng theo dõi.`,
+                const isToolPublished = Boolean(post.slotKey);
+                let alreadyNavigated = false;
+                if (!isToolPublished) {
+                  const ownership = await this._verifyOwnPostOnPage(page, acc, post.postUrl, {
+                    expectedSnippet: post.contentSnippet || '',
                   });
-                  continue;
+                  alreadyNavigated = Boolean(ownership.navigated);
+                  if (!ownership.allowed) {
+                    if (ownership.status === 'mismatch') {
+                      this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
+                    }
+                    const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
+                    this.store.addLog({
+                      level: 'warn',
+                      accountId: acc.id,
+                      flow: 'bump',
+                      message: `Chặn bình luận lại: bài tại "${grp.name}" là của "${otherAuthor}", không phải bài của "${acc.name}"${ownership.status === 'mismatch' ? ' — đã tự ngừng theo dõi' : ''}.`,
+                    });
+                    continue;
+                  }
                 }
 
                 const picked = pickTemplate(this.store.listTemplates('bump'), this.store.getLastUsedTemplateId('bump'), this.rng);
@@ -884,8 +905,8 @@ export class WorkflowRunner {
 
                 const ok = await this.adapter.bumpPost(page, post.postUrl, picked.renderedText, {
                   imagePaths,
-                  alreadyOnPage: ownership.navigated,
-                  ownerAccount: acc,
+                  alreadyOnPage: alreadyNavigated,
+                  ownerAccount: isToolPublished ? null : acc,
                   expectedSnippet: post.contentSnippet || '',
                 });
                 if (ok) {
