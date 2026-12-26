@@ -182,6 +182,25 @@ test('runCrossComment supports targetDate day-by-day filtering and gracefully sk
   assert.equal(afterNoBox.status, 'TRACKED', 'Missing comment box must NOT stop owner post');
   const afterToday = store.listPosts().find((p) => p.id === pToday.id);
   assert.equal(afterToday.crossCommentCount, 0, 'Posts from other dates must NOT be touched when targetDate is specified');
+
+  // Verify private unjoined group was cached for the account that already failed (so it does NOT reopen Chrome),
+  // while once a1 joins that private group, a1 becomes eligible again!
+  store.upsertAccount({ id: 'a3', enabled: false });
+  const a1Attempts = [];
+  const adapter2 = {
+    bumpPost: async (page, postUrl) => {
+      if (postUrl === pNoBox.postUrl && page.accountId === 'a1') a1Attempts.push(postUrl);
+      return false;
+    },
+  };
+  const wf2 = new WorkflowRunner({ store, browserManager, adapter: adapter2, queue, sleep: async () => {}, now: () => nowMs });
+  await wf2.runCrossComment({ manual: true, targetDate: '2026-12-26' });
+  assert.equal(a1Attempts.length, 0, 'Cached private unjoined group must be skipped automatically without reopening Chrome');
+
+  // Now a1 joins that private group -> cache bypassed and a1 can comment!
+  store.addGroup({ accountId: 'a1', url: 'https://www.facebook.com/groups/kin', name: 'Nhóm Kín' });
+  await wf2.runCrossComment({ manual: true, targetDate: '2026-12-26' });
+  assert.equal(a1Attempts.length, 1, 'After joining the private group, account becomes eligible to cross-comment again');
 });
 
 test('Scheduler triggers runCrossComment on its own dailyCrossCommentSlots and HTTP API exposes POST /api/actions/cross-comment-now', async () => {

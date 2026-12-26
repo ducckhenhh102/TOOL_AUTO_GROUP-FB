@@ -735,6 +735,18 @@ export class Store extends EventEmitter {
     this._scheduleSave();
   }
 
+  markCrossCommentPrivateSkip(commenterAccountId, groupUrl, postId = '') {
+    const now = Date.now();
+    const normUrl = normalizeGroupUrl(groupUrl);
+    if (commenterAccountId && normUrl) {
+      this.data.crossCommentHistory[`private:${commenterAccountId}:${normUrl}`] = now;
+    }
+    if (commenterAccountId && postId) {
+      this.data.crossCommentHistory[`skip:${postId}:${commenterAccountId}`] = now;
+    }
+    this._scheduleSave();
+  }
+
   getCrossCommentKeys() {
     return new Set(Object.keys(this.data.crossCommentHistory || {}));
   }

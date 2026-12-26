@@ -319,6 +319,13 @@ export function selectCrossCommentCandidatesForAccount(
     if (crossCommentKeys?.has(`${p.id}:${commenterAccountId}:${dateKey}`)) return false;
     if (crossCommentKeys?.has(`post:${p.id}:${dateKey}`)) return false;
 
+    const normGrp = normalizeGroupUrl(p.groupUrl || p.postUrl);
+    const isMemberOfGroup = Boolean(normGrp && commenterGroupUrls?.has(normGrp));
+    if (!isMemberOfGroup) {
+      if (normGrp && crossCommentKeys?.has(`private:${commenterAccountId}:${normGrp}`)) return false;
+      if (crossCommentKeys?.has(`skip:${p.id}:${commenterAccountId}`)) return false;
+    }
+
     if (targetDate) {
       const postDate = p.createdAt ? getLocalDateKey(new Date(p.createdAt)) : '';
       return postDate === targetDate;

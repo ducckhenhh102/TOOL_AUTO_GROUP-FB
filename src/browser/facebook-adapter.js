@@ -1154,6 +1154,40 @@ export class FacebookAdapter {
     return false;
   }
 
+  async isPrivateOrUnavailableGroupPost(page) {
+    return page
+      .evaluate(() => {
+        const hasCommentBox = Boolean(
+          Array.from(
+            document.querySelectorAll(
+              '[role="textbox"][contenteditable="true"], [data-testid="comment-box-main"] [contenteditable="true"]'
+            )
+          ).some((el) => {
+            const st = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return st.display !== 'none' && st.visibility !== 'hidden' && (r.width > 0 || r.height > 0);
+          })
+        );
+        if (hasCommentBox) return { blocked: false, reason: '' };
+
+        const main = document.querySelector('[role="main"]') || document.body;
+        const text = String(main?.innerText || '').trim();
+        const PRIVATE_RE =
+          /nhóm riêng tư|private group|nội dung này hiện không hiển thị|bạn hiện không xem được nội dung này|this content isn['’]t available|chỉ thành viên mới có thể xem|only members can see|tham gia nhóm để (?:xem|bình luận)|join (?:this )?group to (?:see|comment)/i;
+        if (PRIVATE_RE.test(text)) {
+          return { blocked: true, reason: 'private_group' };
+        }
+        const joinBtn = Array.from(main.querySelectorAll('button, [role="button"]')).some((b) =>
+          /^(tham gia nhóm|join group)$/i.test((b.innerText || b.getAttribute('aria-label') || '').trim())
+        );
+        if (joinBtn) {
+          return { blocked: true, reason: 'join_required' };
+        }
+        return { blocked: false, reason: '' };
+      })
+      .catch(() => ({ blocked: false, reason: '' }));
+  }
+
   async bumpPost(page, postUrl, bumpText, { imagePaths = [], alreadyOnPage = false, ownerAccount = null, expectedSnippet = '' } = {}) {
     if (!alreadyOnPage) {
       await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
@@ -1165,6 +1199,9 @@ export class FacebookAdapter {
       const check = await this.verifyPostAuthoredBy(page, ownerAccount, { targetUrl: postUrl, expectedSnippet });
       if (!check.allowed) return false;
     }
+
+    const access = await this.isPrivateOrUnavailableGroupPost(page);
+    if (access.blocked) return false;
 
     await humanScroll(page);
     const box = await firstVisible(page, FB_SELECTORS.mainCommentBox, 4000);

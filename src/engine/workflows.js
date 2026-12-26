@@ -1119,12 +1119,28 @@ export class WorkflowRunner {
                       message: `🤝 "${commenter.name}" đã bình luận chéo bài của "${postOwner.name}" tại "${post.groupName || post.postUrl}"${slot ? ` (khung ${slot})` : cleanTargetDate ? ` (ngày ${cleanTargetDate})` : ''}.`,
                     });
                   } else {
-                    this.store.addLog({
-                      level: 'warn',
-                      accountId: commenter.id,
-                      flow: 'cross',
-                      message: `Nick "${commenter.name}" không thấy ô bình luận trên bài tại "${post.groupName || post.postUrl}" (có thể chưa vào nhóm kín hoặc bài đã khóa bình luận).`,
-                    });
+                    const normGrp = normalizeGroupUrl(post.groupUrl || post.postUrl);
+                    const isMember = Boolean(normGrp && commenterGroupUrls.has(normGrp));
+                    const access =
+                      typeof this.adapter.isPrivateOrUnavailableGroupPost === 'function'
+                        ? await this.adapter.isPrivateOrUnavailableGroupPost(page).catch(() => ({ blocked: false }))
+                        : { blocked: !isMember };
+                    if (access.blocked || !isMember) {
+                      this.store.markCrossCommentPrivateSkip(commenter.id, post.groupUrl || post.postUrl, post.id);
+                      this.store.addLog({
+                        level: 'info',
+                        accountId: commenter.id,
+                        flow: 'cross',
+                        message: `Bỏ qua nhóm riêng tư "${post.groupName || post.postUrl}" vì "${commenter.name}" chưa tham gia (sẽ tự bỏ qua nhóm này ở các lượt sau).`,
+                      });
+                    } else {
+                      this.store.addLog({
+                        level: 'warn',
+                        accountId: commenter.id,
+                        flow: 'cross',
+                        message: `Nick "${commenter.name}" không thấy ô bình luận trên bài tại "${post.groupName || post.postUrl}" (có thể bài đã khóa bình luận).`,
+                      });
+                    }
                   }
                 } finally {
                   this._inFlightCrossPostIds.delete(post.id);
