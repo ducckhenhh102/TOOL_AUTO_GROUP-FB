@@ -1040,11 +1040,15 @@ export class WorkflowRunner {
                         message: `Chặn bình luận chéo: bài tại "${post.groupName}" là của "${otherAuthor}", không phải của "${postOwner.name}".`,
                       });
                     } else {
+                      const meta = ownership.postAuthor || {};
+                      const reasonDetail = meta.isUnavailable
+                        ? 'Facebook báo nội dung không hiển thị / cần duyệt hoặc chưa vào nhóm'
+                        : `không thấy tên tác giả (thấy nội dung: ${meta.hasSnippetInPost ? 'có' : 'không'}, ô bình luận: ${meta.hasCommentBox ? 'có' : 'không'})`;
                       this.store.addLog({
                         level: 'info',
                         accountId: commenter.id,
                         flow: 'cross',
-                        message: `Bỏ qua bình luận chéo bài tại "${post.groupName}" vì "${commenter.name}" chưa tải được thông tin bài viết (kiểm tra xem nick đã vào nhóm hoặc bài còn tồn tại không).`,
+                        message: `Bỏ qua bình luận chéo bài tại "${post.groupName}" cho "${commenter.name}": ${reasonDetail}.`,
                       });
                     }
                     continue;

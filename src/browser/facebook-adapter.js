@@ -280,19 +280,23 @@ export class FacebookAdapter {
     return attached;
   }
 
-  async detectPostAuthor(page, { targetUrl = '', expectedSnippet = '' } = {}) {
+  async detectPostAuthor(page, { targetUrl = '', expectedSnippet = '', expectedAuthorName = '', expectedAuthorUrl = '' } = {}) {
     const pidMatch = String(targetUrl || '').match(/\/(?:posts|permalink)\/(\d+)/i);
     const targetPid = pidMatch?.[1] || '';
     const normSnippet = normalizeText(expectedSnippet).slice(0, 28);
+    const normExpName = normalizeText(expectedAuthorName);
+    const normExpUrl = (normalizeProfileUrl(expectedAuthorUrl || '') || '').toLowerCase();
 
     const raw = await page
       .evaluate(
-        ({ pid, snippet }) => {
+        ({ pid, snippet, expName, expUrl }) => {
           const RESERVED = new Set([
             'friends', 'groups', 'watch', 'marketplace', 'gaming', 'notifications', 'messages',
             'bookmarks', 'menu', 'home', 'memories', 'saved', 'events', 'pages', 'feeds',
             'reel', 'reels', 'stories', 'me', 'settings', 'help', 'login', 'checkpoint', 'hashtag',
           ]);
+          const UNAVAILABLE_RE =
+            /nội dung này hiện không hiển thị|bạn hiện không xem được nội dung này|this content isn['’]t available|you must join this group|tham gia nhóm để xem/i;
           const isCommentArticle = (el) =>
             /^(bình luận dưới tên|bình luận của|comment by|phản hồi của|phản hồi dưới tên|trả lời của|reply by)/i.test(
               el.getAttribute('aria-label') || ''
@@ -306,6 +310,8 @@ export class FacebookAdapter {
             return r.width > 0 || r.height > 0;
           };
 
+          const normStr = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
           const collectPostArticles = (root) => {
             if (!root) return [];
             return Array.from(root.querySelectorAll('[role="article"]')).filter(
@@ -313,9 +319,13 @@ export class FacebookAdapter {
             );
           };
 
+          const main = document.querySelector('[role="main"]') || document.body;
+          const mainTextNorm = normStr(main.innerText);
+          const isUnavailable = UNAVAILABLE_RE.test(mainTextNorm);
+
+          // Only consider dialogs that actually contain a post article or the target snippet/comment box
           const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(isVisible);
           const dialogArticles = dialogs.flatMap((d) => collectPostArticles(d));
-          const main = document.querySelector('[role="main"]') || document.body;
           const mainArticles = collectPostArticles(main);
           const allCandidates = [...dialogArticles, ...mainArticles];
 
@@ -327,12 +337,14 @@ export class FacebookAdapter {
               ) || null;
           }
           if (!postRoot && snippet && snippet.length >= 4) {
-            postRoot =
-              allCandidates.find((a) => (a.innerText || '').trim().replace(/\s+/g, ' ').toLowerCase().includes(snippet)) ||
-              null;
+            postRoot = allCandidates.find((a) => normStr(a.innerText).includes(snippet)) || null;
           }
           if (!postRoot) {
-            postRoot = dialogArticles[0] || mainArticles[0] || dialogs[0] || main;
+            if (snippet && snippet.length >= 4 && mainTextNorm.includes(snippet)) {
+              postRoot = main;
+            } else {
+              postRoot = dialogArticles[0] || mainArticles[0] || main;
+            }
           }
 
           const isInsideComment = (el) => {
@@ -369,18 +381,36 @@ export class FacebookAdapter {
             return false;
           };
 
+          const matchesExpected = (name, href) => {
+            if (expName && normStr(name) === expName) return true;
+            if (expUrl && href) {
+              const lowerHref = href.toLowerCase();
+              const expId = expUrl.match(/[?&]id=(\d+)/)?.[1] || '';
+              if (lowerHref.includes(expUrl)) return true;
+              if (expId && lowerHref.includes(`/user/${expId}`)) return true;
+            }
+            return false;
+          };
+
           const hasSnippetInPost = Boolean(
             snippet &&
               snippet.length >= 4 &&
-              (postRoot.innerText || '').trim().replace(/\s+/g, ' ').toLowerCase().includes(snippet)
+              (normStr(postRoot.innerText).includes(snippet) || mainTextNorm.includes(snippet))
           );
           const hasCommentBox = Boolean(
             document.querySelector(
               '[role="textbox"][contenteditable="true"], [data-testid="comment-box-main"] [contenteditable="true"]'
             )
           );
+          const debugMeta = {
+            currentUrl: location.href,
+            hasSnippetInPost,
+            hasCommentBox,
+            isUnavailable,
+            articleCount: allCandidates.length,
+          };
 
-          // 1. Prefer explicit post header author links
+          const foundAuthors = [];
           const headerSelectors = [
             '[data-ad-rendering-role="profile_name"] a[href]',
             'h2 a[href]',
@@ -394,12 +424,14 @@ export class FacebookAdapter {
               if (isCandidateAuthorLink(a)) {
                 const label = (a.innerText || a.getAttribute('aria-label') || '').trim();
                 const href = new URL(a.getAttribute('href'), location.href).toString();
-                return { authorName: label, authorUrl: href, hasSnippetInPost, hasCommentBox };
+                if (matchesExpected(label, href)) {
+                  return { authorName: label, authorUrl: href, ...debugMeta };
+                }
+                foundAuthors.push({ authorName: label, authorUrl: href });
               }
             }
           }
 
-          // 2. Non-anchor author name inside profile_name / header strong (when FB uses role="link" or href="#")
           const nonAnchorSelectors = [
             '[data-ad-rendering-role="profile_name"] [role="link"]',
             '[data-ad-rendering-role="profile_name"] strong',
@@ -414,41 +446,70 @@ export class FacebookAdapter {
               if (isInsideComment(el)) continue;
               const txt = (el.innerText || '').trim().split(/\r?\n/)[0]?.trim() || '';
               if (txt && txt.length >= 2 && txt.length <= 80 && !/^(nhóm|group|facebook|quản trị viên|admin)/i.test(txt)) {
-                return { authorName: txt, authorUrl: '', hasSnippetInPost, hasCommentBox };
+                if (matchesExpected(txt, '')) {
+                  return { authorName: txt, authorUrl: '', ...debugMeta };
+                }
+                foundAuthors.push({ authorName: txt, authorUrl: '' });
               }
             }
           }
 
-          // 3. Fallback: first profile link inside postRoot outside comments
+          if (foundAuthors.length > 0) {
+            return { ...foundAuthors[0], ...debugMeta };
+          }
+
           const allLinks = Array.from(postRoot.querySelectorAll('a[href]'));
           for (const a of allLinks) {
             if (isCandidateAuthorLink(a)) {
               const label = (a.innerText || a.getAttribute('aria-label') || '').trim();
               const href = new URL(a.getAttribute('href'), location.href).toString();
-              return { authorName: label, authorUrl: href, hasSnippetInPost, hasCommentBox };
+              if (matchesExpected(label, href)) {
+                return { authorName: label, authorUrl: href, ...debugMeta };
+              }
+              foundAuthors.push({ authorName: label, authorUrl: href });
             }
           }
-          return { authorName: '', authorUrl: '', hasSnippetInPost, hasCommentBox };
+          if (foundAuthors.length > 0) {
+            return { ...foundAuthors[0], ...debugMeta };
+          }
+          return { authorName: '', authorUrl: '', ...debugMeta };
         },
-        { pid: targetPid, snippet: normSnippet }
+        { pid: targetPid, snippet: normSnippet, expName: normExpName, expUrl: normExpUrl }
       )
-      .catch(() => ({ authorName: '', authorUrl: '', hasSnippetInPost: false, hasCommentBox: false }));
+      .catch(() => ({
+        authorName: '',
+        authorUrl: '',
+        currentUrl: '',
+        hasSnippetInPost: false,
+        hasCommentBox: false,
+        isUnavailable: false,
+        articleCount: 0,
+      }));
 
     return {
       authorName: raw.authorName || '',
       authorUrl: normalizeProfileUrl(raw.authorUrl || '') || raw.authorUrl || '',
+      currentUrl: raw.currentUrl || '',
       hasSnippetInPost: Boolean(raw.hasSnippetInPost),
       hasCommentBox: Boolean(raw.hasCommentBox),
+      isUnavailable: Boolean(raw.isUnavailable),
+      articleCount: raw.articleCount || 0,
     };
   }
 
   async verifyPostAuthoredBy(page, account, { targetUrl = '', expectedSnippet = '' } = {}) {
-    let postAuthor = await this.detectPostAuthor(page, { targetUrl, expectedSnippet });
+    const detectOpts = {
+      targetUrl,
+      expectedSnippet,
+      expectedAuthorName: account?.fbProfileName || '',
+      expectedAuthorUrl: account?.fbProfileUrl || '',
+    };
+    let postAuthor = await this.detectPostAuthor(page, detectOpts);
     const local = isLocalFixture(page);
     if (!local && !postAuthor.authorName && !postAuthor.authorUrl) {
       for (let retry = 0; retry < 2; retry++) {
         await page.waitForTimeout(900);
-        postAuthor = await this.detectPostAuthor(page, { targetUrl, expectedSnippet });
+        postAuthor = await this.detectPostAuthor(page, detectOpts);
         if (postAuthor.authorName || postAuthor.authorUrl || postAuthor.hasSnippetInPost) break;
       }
     }
