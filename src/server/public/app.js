@@ -1,6 +1,7 @@
 let state = null;
 let currentSlots = ['08:30', '14:00', '19:30'];
 let currentBumpSlots = [];
+let currentCrossSlots = [];
 let activeGroupAccountTab = '';
 let scanModalOpen = false;
 let openAccountMenuId = null;
@@ -1246,7 +1247,7 @@ function renderPosts() {
       state.posts.length === 0
         ? 'Chưa có bài viết nào được ghi nhận.'
         : 'Không có bài viết nào khớp bộ lọc đang chọn.';
-    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">${emptyMsg}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">${emptyMsg}</td></tr>`;
     return;
   }
   tbody.innerHTML = filtered
@@ -1273,10 +1274,8 @@ function renderPosts() {
         <td class="post-time-cell" title="${esc(fmtTime(p.createdAt))}">${formatPostDateTimeHtml(p.createdAt)}</td>
         <td><span class="badge ${cls}">${label}</span></td>
         <td><span class="metric-pill">${p.replyCount || 0}</span></td>
-        <td>
-          <span class="metric-pill">${p.bumpCount || 0} / ${state.settings.maxBumpsPerPost || 1}</span>
-          ${(p.crossCommentCount || 0) > 0 ? `<div style="margin-top:4px;"><span class="approved-tag" title="Số lượt nick khác bình luận chéo">🤝 Chéo: ${p.crossCommentCount}</span></div>` : ''}
-        </td>
+        <td><span class="metric-pill">${p.bumpCount || 0} / ${state.settings.maxBumpsPerPost || 1}</span></td>
+        <td><span class="metric-pill">${p.crossCommentCount || 0} / ${state.settings.crossCommentMaxPerPost || 2}</span></td>
         <td>
           <button class="btn btn-outline btn-sm" data-id="${esc(p.id)}" data-next="${!p.bumpEnabled ? '1' : '0'}" onclick="togglePostBump(this.dataset.id, this.dataset.next === '1')">${p.bumpEnabled ? 'Đang bật' : 'Đã tắt'}</button>
         </td>
@@ -1336,6 +1335,29 @@ window.removeBumpSlot = (slot) => {
   setSettingsDirty(true);
 };
 
+function renderCrossSlotChips() {
+  const container = document.getElementById('cross-slot-chips');
+  if (!container) return;
+  if (!currentCrossSlots.length) {
+    container.innerHTML = '<span class="muted">Đang chạy tự động mỗi 60 phút — thêm khung giờ bên dưới nếu muốn cố định giờ cmt chéo.</span>';
+  } else {
+    container.innerHTML = currentCrossSlots
+      .map(
+        (slot) =>
+          `<span class="slot-chip">${esc(slot)}<button type="button" data-slot="${esc(slot)}" onclick="removeCrossSlot(this.dataset.slot)" title="Xóa khung giờ">×</button></span>`
+      )
+      .join('');
+  }
+  const hidden = document.getElementById('set-cross-slots');
+  if (hidden) hidden.value = currentCrossSlots.join(', ');
+}
+
+window.removeCrossSlot = (slot) => {
+  currentCrossSlots = currentCrossSlots.filter((s) => s !== slot);
+  renderCrossSlotChips();
+  setSettingsDirty(true);
+};
+
 function init24hTimePicker(hourId, minId, hiddenId, defaultVal) {
   const hourEl = document.getElementById(hourId);
   const minEl = document.getElementById(minId);
@@ -1362,6 +1384,7 @@ function init24hTimePicker(hourId, minId, hiddenId, defaultVal) {
 
 init24hTimePicker('slot-hour-24', 'slot-min-24', 'slot-new-time', '12:00');
 init24hTimePicker('bump-hour-24', 'bump-min-24', 'bump-slot-new-time', '11:30');
+init24hTimePicker('cross-hour-24', 'cross-min-24', 'cross-slot-new-time', '09:30');
 
 function addPostSlotValue(val) {
   if (!/^\d{2}:\d{2}$/.test(val)) return;
@@ -1387,6 +1410,18 @@ function addBumpSlotValue(val) {
   }
 }
 
+function addCrossSlotValue(val) {
+  if (!/^\d{2}:\d{2}$/.test(val)) return;
+  if (!currentCrossSlots.includes(val)) {
+    currentCrossSlots = [...currentCrossSlots, val].sort();
+    renderCrossSlotChips();
+    setSettingsDirty(true);
+    showToast(`Đã thêm giờ cmt chéo ${val} — nhớ bấm "Lưu cài đặt"`);
+  } else {
+    showToast(`Giờ cmt chéo ${val} đã có trong danh sách`);
+  }
+}
+
 document.getElementById('btn-add-slot').onclick = () => {
   addPostSlotValue(document.getElementById('slot-new-time').value);
 };
@@ -1394,6 +1429,10 @@ document.getElementById('btn-add-slot').onclick = () => {
 document.getElementById('btn-add-bump-slot').onclick = () => {
   addBumpSlotValue(document.getElementById('bump-slot-new-time').value);
 };
+
+document.getElementById('btn-add-cross-slot')?.addEventListener('click', () => {
+  addCrossSlotValue(document.getElementById('cross-slot-new-time').value);
+});
 
 document.addEventListener('click', (e) => {
   const quickPost = e.target.closest('[data-quick-slot]');
@@ -1404,6 +1443,11 @@ document.addEventListener('click', (e) => {
   const quickBump = e.target.closest('[data-quick-bump]');
   if (quickBump) {
     addBumpSlotValue(quickBump.dataset.quickBump);
+    return;
+  }
+  const quickCross = e.target.closest('[data-quick-cross]');
+  if (quickCross) {
+    addCrossSlotValue(quickCross.dataset.quickCross);
   }
 });
 
@@ -1415,6 +1459,8 @@ function renderSettings() {
   renderSlotChips();
   currentBumpSlots = Array.isArray(s.dailyBumpSlots) ? [...s.dailyBumpSlots] : [];
   renderBumpSlotChips();
+  currentCrossSlots = Array.isArray(s.dailyCrossCommentSlots) ? [...s.dailyCrossCommentSlots] : [];
+  renderCrossSlotChips();
   document.getElementById('set-jitter').value = s.slotJitterMinutes ?? 10;
   document.getElementById('set-active-start').value = s.activeHoursStart || '07:00';
   document.getElementById('set-active-end').value = s.activeHoursEnd || '22:00';
@@ -2512,6 +2558,7 @@ document.getElementById('form-settings').onsubmit = async (e) => {
     await api('/api/settings', 'PUT', {
       dailyPostSlots: currentSlots,
       dailyBumpSlots: currentBumpSlots,
+      dailyCrossCommentSlots: currentCrossSlots,
       slotJitterMinutes: Number(document.getElementById('set-jitter').value),
       activeHoursStart: document.getElementById('set-active-start').value,
       activeHoursEnd: document.getElementById('set-active-end').value,

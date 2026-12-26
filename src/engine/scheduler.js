@@ -108,25 +108,27 @@ export class Scheduler {
           if (nowMinutes >= targetMinutes) {
             this._triggeredBumpSlots.add(triggerKey);
             this.workflows.runAutoBump({ slot }).catch(() => {});
-            if (settings.crossCommentEnabled && typeof this.workflows.runCrossComment === 'function') {
-              const crossKey = `${dateKey}:cross:${slot}`;
-              if (!this._triggeredCrossSlots.has(crossKey)) {
-                this._triggeredCrossSlots.add(crossKey);
-                this.workflows.runCrossComment({ slot }).catch(() => {});
-              }
-            }
           }
         }
-      } else {
-        if (nowMs - this._lastBumpAt >= 60 * 60_000) {
-          this._lastBumpAt = nowMs;
-          this.workflows.runAutoBump().catch(() => {});
-        }
-        if (
-          settings.crossCommentEnabled &&
-          typeof this.workflows.runCrossComment === 'function' &&
-          nowMs - this._lastCrossCommentAt >= 60 * 60_000
-        ) {
+      } else if (nowMs - this._lastBumpAt >= 60 * 60_000) {
+        this._lastBumpAt = nowMs;
+        this.workflows.runAutoBump().catch(() => {});
+      }
+
+      // 4. Cross-Commenting (independent schedule if configured, otherwise every 60m)
+      if (settings.crossCommentEnabled && typeof this.workflows.runCrossComment === 'function') {
+        const crossSlots = Array.isArray(settings.dailyCrossCommentSlots) ? settings.dailyCrossCommentSlots : [];
+        if (crossSlots.length > 0) {
+          for (const slot of crossSlots) {
+            const crossKey = `${dateKey}:cross:${slot}`;
+            if (this._triggeredCrossSlots.has(crossKey)) continue;
+            const targetMinutes = this._getSlotTargetMinutes(dateKey, slot, settings.slotJitterMinutes ?? 10, 'cross');
+            if (nowMinutes >= targetMinutes) {
+              this._triggeredCrossSlots.add(crossKey);
+              this.workflows.runCrossComment({ slot }).catch(() => {});
+            }
+          }
+        } else if (nowMs - this._lastCrossCommentAt >= 60 * 60_000) {
           this._lastCrossCommentAt = nowMs;
           this.workflows.runCrossComment().catch(() => {});
         }

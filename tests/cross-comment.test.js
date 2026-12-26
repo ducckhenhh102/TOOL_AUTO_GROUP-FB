@@ -188,13 +188,14 @@ test('runCrossComment skips inaccessible private group without stopping owner po
   assert.equal(afterStranger.status, 'STOPPED', 'Confirmed stranger post mismatch MUST be stopped');
 });
 
-test('Scheduler triggers runCrossComment on bump slots and HTTP API exposes POST /api/actions/cross-comment-now', async () => {
+test('Scheduler triggers runCrossComment on its own dailyCrossCommentSlots and HTTP API exposes POST /api/actions/cross-comment-now', async () => {
   const { dir, store, browserManager, queue } = await setupCrossEnv();
   store.updateSettings({
     activeHoursStart: '07:00',
     activeHoursEnd: '22:00',
     dailyPostSlots: [],
     dailyBumpSlots: ['11:30'],
+    dailyCrossCommentSlots: ['11:30'],
     slotJitterMinutes: 0,
     crossCommentEnabled: true,
     realtimeComments: true,

@@ -386,6 +386,7 @@
                     <th>Trạng thái</th>
                     <th>Trả lời</th>
                     <th>Kéo bài</th>
+                    <th>Cmt chéo</th>
                     <th>Tự kéo bài</th>
                     <th>Thao tác</th>
                   </tr>
@@ -580,12 +581,12 @@
               <!-- Card 3: Bình luận lại bài cũ -->
               <div class="card settings-card settings-basic">
                 <div class="section-head">
-                  <div class="section-icon icon-violet">
+                  <div class="section-icon icon-amber">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
                   </div>
                   <div>
-                    <h2>3. Khung giờ tự bình luận lại bài cũ (Cho nổi bài)</h2>
-                    <p class="muted">Chỉ áp dụng kéo bài viết cũ của chính bạn nổi lên đầu nhóm (không ảnh hưởng trả lời khách)</p>
+                    <h2>3. Tự bình luận lại bài cũ (Chính chủ kéo bài)</h2>
+                    <p class="muted">Nick tự bình luận vào bài cũ của chính mình để kéo bài nổi lên đầu nhóm</p>
                   </div>
                 </div>
 
@@ -613,55 +614,6 @@
                   <span class="help-text">Đặt giờ cố định mỗi ngày (24h). Nếu để trống, tool tự kiểm tra mỗi 60 phút.</span>
                 </div>
 
-                <div class="toggle-card">
-                  <div class="toggle-row">
-                    <div>
-                      <strong>Bật tự động bình luận chéo giữa các nick (≥ 2 nick)</strong>
-                      <p class="muted">Nick này tự đi bình luận vào bài viết của nick khác (ưu tiên nhóm cùng tham gia, tự bỏ qua nhóm kín chưa vào).</p>
-                    </div>
-                    <label class="switch">
-                      <input type="checkbox" id="set-cross-enabled" />
-                      <span class="slider"></span>
-                    </label>
-                  </div>
-                </div>
-
-                <div class="grid-3 settings-advanced-only hidden">
-                  <div class="field">
-                    <label for="set-cross-window">Phạm vi bài được bình luận chéo</label>
-                    <div class="input-unit">
-                      <input type="number" id="set-cross-window" min="1" max="168" />
-                      <span>giờ gần nhất</span>
-                    </div>
-                    <span class="help-text">120 giờ = kéo chéo các bài đăng trong 5 ngày gần nhất</span>
-                  </div>
-                  <div class="field">
-                    <label for="set-cross-delay">Chờ tối thiểu sau khi đăng</label>
-                    <div class="input-unit">
-                      <input type="number" id="set-cross-delay" min="0" max="1440" />
-                      <span>phút</span>
-                    </div>
-                    <span class="help-text">Mặc định chờ 10 phút sau khi đăng mới bình luận chéo</span>
-                  </div>
-                  <div class="field">
-                    <label for="set-cross-max-post">Số lượt bình luận chéo tối đa mỗi bài</label>
-                    <div class="input-unit">
-                      <input type="number" id="set-cross-max-post" min="1" max="10" />
-                      <span>lần / bài</span>
-                    </div>
-                    <span class="help-text">Mỗi bài tối đa 1 lượt chéo/ngày, tổng tối đa 2 lần</span>
-                  </div>
-                </div>
-
-                <div class="field settings-advanced-only hidden" style="max-width:360px;">
-                  <label for="set-cross-max-day">Hạn mức bình luận chéo / ngày / nick</label>
-                  <div class="input-unit">
-                    <input type="number" id="set-cross-max-day" min="1" max="500" />
-                    <span>lượt / ngày</span>
-                  </div>
-                  <span class="help-text">Khuyên để 20–40 lượt/ngày/nick để tránh bị Facebook quét spam</span>
-                </div>
-
                 <div class="grid-3 settings-advanced-only hidden">
                   <div class="field">
                     <label for="set-bump-window">Phạm vi bài cũ được bình luận lại</label>
@@ -669,10 +621,10 @@
                       <input type="number" id="set-bump-window" min="1" max="168" />
                       <span>giờ gần nhất</span>
                     </div>
-                    <span class="help-text">24 giờ = chỉ kéo các bài đăng trong 1 ngày gần nhất</span>
+                    <span class="help-text">24 giờ = 1 ngày, 120 giờ = 5 ngày gần nhất</span>
                   </div>
                   <div class="field">
-                    <label for="set-bump-idle">Chờ im ắng tối thiểu trước khi bình luận lại</label>
+                    <label for="set-bump-idle">Chờ im ắng tối thiểu trước khi kéo</label>
                     <div class="input-unit">
                       <input type="number" id="set-bump-idle" min="1" max="72" />
                       <span>giờ</span>
@@ -690,14 +642,100 @@
                 </div>
               </div>
 
-              <!-- Card 4: Hạn mức & An toàn -->
+              <!-- Card 4: Bình luận chéo giữa các nick (Tách riêng) -->
+              <div class="card settings-card settings-basic">
+                <div class="section-head">
+                  <div class="section-icon icon-violet">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                  </div>
+                  <div>
+                    <h2>4. Bình luận chéo giữa các nick (≥ 2 nick)</h2>
+                    <p class="muted">Nick này tự mở link bài của nick kia để bình luận hộ — tách biệt hoàn toàn với tự kéo bài</p>
+                  </div>
+                </div>
+
+                <div class="toggle-card">
+                  <div class="toggle-row">
+                    <div>
+                      <strong>Bật tự động bình luận chéo giữa các nick</strong>
+                      <p class="muted">Ưu tiên các nhóm cùng tham gia; tự bỏ qua nhóm kín mà nick kia chưa vào.</p>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="set-cross-enabled" />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <div class="slot-editor">
+                    <div class="slot-chips" id="cross-slot-chips"></div>
+                    <div class="quick-times-row" data-target="cross">
+                      <span class="muted">Thêm nhanh:</span>
+                      <button type="button" class="mini-chip" data-quick-cross="09:30">+ 09:30</button>
+                      <button type="button" class="mini-chip" data-quick-cross="12:30">+ 12:30</button>
+                      <button type="button" class="mini-chip" data-quick-cross="15:30">+ 15:30</button>
+                      <button type="button" class="mini-chip" data-quick-cross="20:00">+ 20:00</button>
+                    </div>
+                    <div class="slot-add-row">
+                      <div class="time-24-picker">
+                        <select id="cross-hour-24" aria-label="Giờ bình luận chéo"></select>
+                        <span>:</span>
+                        <select id="cross-min-24" aria-label="Phút bình luận chéo"></select>
+                      </div>
+                      <input type="hidden" id="cross-slot-new-time" value="09:30" />
+                      <button type="button" class="btn btn-outline btn-sm" id="btn-add-cross-slot">+ Thêm giờ cmt chéo</button>
+                    </div>
+                  </div>
+                  <input type="hidden" id="set-cross-slots" />
+                  <span class="help-text">Đặt khung giờ cmt chéo riêng (24h). Nếu để trống, tool tự kiểm tra mỗi 60 phút.</span>
+                </div>
+
+                <div class="grid-3 settings-advanced-only hidden">
+                  <div class="field">
+                    <label for="set-cross-window">Phạm vi bài được bình luận chéo</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-cross-window" min="1" max="168" />
+                      <span>giờ gần nhất</span>
+                    </div>
+                    <span class="help-text">120 giờ = kéo chéo các bài trong 5 ngày gần nhất</span>
+                  </div>
+                  <div class="field">
+                    <label for="set-cross-delay">Chờ tối thiểu sau khi đăng</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-cross-delay" min="0" max="1440" />
+                      <span>phút</span>
+                    </div>
+                    <span class="help-text">Mặc định chờ 10 phút sau khi đăng mới cmt chéo</span>
+                  </div>
+                  <div class="field">
+                    <label for="set-cross-max-post">Số lượt cmt chéo tối đa mỗi bài</label>
+                    <div class="input-unit">
+                      <input type="number" id="set-cross-max-post" min="1" max="10" />
+                      <span>lần / bài</span>
+                    </div>
+                    <span class="help-text">Mỗi bài tối đa 1 lượt chéo/ngày, tổng tối đa 2 lần</span>
+                  </div>
+                </div>
+
+                <div class="field settings-advanced-only hidden" style="max-width:360px;">
+                  <label for="set-cross-max-day">Hạn mức bình luận chéo / ngày / nick</label>
+                  <div class="input-unit">
+                    <input type="number" id="set-cross-max-day" min="1" max="500" />
+                    <span>lượt / ngày</span>
+                  </div>
+                  <span class="help-text">Khuyên để 20–40 lượt/ngày/nick để tránh bị Facebook quét spam</span>
+                </div>
+              </div>
+
+              <!-- Card 5: Hạn mức & An toàn -->
               <div class="card settings-card settings-basic">
                 <div class="section-head">
                   <div class="section-icon icon-amber">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                   </div>
                   <div>
-                    <h2>4. Hạn mức hằng ngày &amp; Quy tắc an toàn</h2>
+                    <h2>5. Hạn mức hằng ngày &amp; Quy tắc an toàn</h2>
                     <p class="muted">Giới hạn tối đa mỗi nick mỗi ngày và tự tắt nhóm bắt duyệt bài</p>
                   </div>
                 </div>
@@ -830,7 +868,7 @@
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
                     </div>
                     <div>
-                      <h2>5. Chế độ chạy ẩn trình duyệt Chrome (Headless)</h2>
+                      <h2>6. Chế độ chạy ẩn trình duyệt Chrome (Headless)</h2>
                       <p class="muted">Khuyên <b>tắt</b> (hiện cửa sổ Chrome) để trình duyệt có hành vi tự nhiên và giảm nguy cơ bị Facebook quét.</p>
                     </div>
                   </div>
