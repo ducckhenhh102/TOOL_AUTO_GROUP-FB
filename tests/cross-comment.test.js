@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,8 @@ import { AccountQueueManager } from '../src/engine/account-queue.js';
 import { WorkflowRunner } from '../src/engine/workflows.js';
 import { Scheduler } from '../src/engine/scheduler.js';
 import { createHttpServer } from '../src/server/http-server.js';
+import { BrowserManager } from '../src/browser/browser-manager.js';
+import { FacebookAdapter } from '../src/browser/facebook-adapter.js';
 
 async function setupCrossEnv() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-cross-'));
@@ -227,6 +230,76 @@ test('Scheduler triggers runCrossComment on its own dailyCrossCommentSlots and H
     assert.equal(res.status, 202);
     assert.equal(calls.some((c) => c.fn === 'cross' && c.opts?.manual === true), true);
   } finally {
+    server.close();
+  }
+});
+
+test('FacebookAdapter.verifyPostAuthoredBy selects target post inside dialog/multi-article DOM and supports non-anchor profile_name & snippet match', async () => {
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.url.includes('/posts/1181482644773426')) {
+      res.end(`
+        <html><body>
+          <div role="main">
+            <div role="article">
+              <h3><a href="/nguyenquangson">Nguyen Quang Son</a></h3>
+              <p>Bài ghim của người khác ở phía sau</p>
+            </div>
+            <div role="article">
+              <div data-ad-rendering-role="profile_name"><span role="link">Dukk Dukk</span></div>
+              <a href="/groups/1181447844776906/posts/1181482644773426/">Vừa xong</a>
+              <p>ced ghepp</p>
+              <div role="textbox" contenteditable="true" aria-label="Viết bình luận..."></div>
+            </div>
+          </div>
+        </body></html>
+      `);
+      return;
+    }
+    res.end(`
+      <html><body>
+        <div role="main">
+          <div role="article">
+            <p>xe ghep day ae oi</p>
+            <div role="textbox" contenteditable="true" aria-label="Viết bình luận..."></div>
+          </div>
+        </div>
+      </body></html>
+    `);
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-author-detect-'));
+  const bm = new BrowserManager({ profilesDir: dir });
+  const adapter = new FacebookAdapter(bm);
+
+  try {
+    await bm.withAccountPage('acc1', { headless: true }, async (page) => {
+      const targetUrl = `${baseUrl}/groups/1181447844776906/posts/1181482644773426`;
+      await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+      const check1 = await adapter.verifyPostAuthoredBy(
+        page,
+        { fbProfileName: 'Dukk Dukk', fbProfileUrl: 'https://www.facebook.com/profile.php?id=100079665381204' },
+        { targetUrl, expectedSnippet: 'ced ghepp' }
+      );
+      assert.equal(check1.allowed, true);
+      assert.equal(check1.status, 'match');
+      assert.equal(check1.postAuthor.authorName, 'Dukk Dukk');
+
+      // Obfuscated author DOM where snippet + comment box are visible -> snippet_match allows
+      const url2 = `${baseUrl}/groups/1181447844776906/posts/1181451514776539`;
+      await page.goto(url2, { waitUntil: 'domcontentloaded' });
+      const check2 = await adapter.verifyPostAuthoredBy(
+        page,
+        { fbProfileName: 'Quang Đức', fbProfileUrl: 'https://www.facebook.com/nqd.1002' },
+        { targetUrl: url2, expectedSnippet: 'xe ghep day ae oi' }
+      );
+      assert.equal(check2.allowed, true);
+      assert.equal(check2.status, 'snippet_match');
+    });
+  } finally {
+    await bm.closeAll();
     server.close();
   }
 });

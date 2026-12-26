@@ -318,7 +318,7 @@ export class WorkflowRunner {
     return summary;
   }
 
-  async _verifyOwnPostOnPage(page, acc, targetUrl) {
+  async _verifyOwnPostOnPage(page, acc, targetUrl, { expectedSnippet = '' } = {}) {
     if (typeof this.adapter?.verifyPostAuthoredBy !== 'function') {
       return { allowed: true, status: 'skipped', navigated: false, postAuthor: null };
     }
@@ -329,13 +329,16 @@ export class WorkflowRunner {
         await page.waitForTimeout?.(250);
       } else {
         await page
-          .waitForSelector?.('[role="main"] [role="article"], [role="main"] a[href]', { timeout: 4500 })
+          .waitForSelector?.(
+            '[role="dialog"] [role="article"], [role="main"] [role="article"], [data-ad-rendering-role="profile_name"]',
+            { timeout: 7000 }
+          )
           .catch(() => {});
-        await page.waitForTimeout?.(600);
+        await page.waitForTimeout?.(1200);
       }
     }
     const freshAcc = this.store.getAccount(acc.id) || acc;
-    const check = await this.adapter.verifyPostAuthoredBy(page, freshAcc);
+    const check = await this.adapter.verifyPostAuthoredBy(page, freshAcc, { targetUrl, expectedSnippet });
     if (check?.detectedAccount && (check.detectedAccount.fbProfileName || check.detectedAccount.fbProfileUrl)) {
       this.store.upsertAccount({
         id: acc.id,
@@ -859,7 +862,9 @@ export class WorkflowRunner {
                   break;
                 }
 
-                const ownership = await this._verifyOwnPostOnPage(page, acc, post.postUrl);
+                const ownership = await this._verifyOwnPostOnPage(page, acc, post.postUrl, {
+                  expectedSnippet: post.contentSnippet || '',
+                });
                 if (!ownership.allowed) {
                   this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
                   const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
@@ -881,6 +886,7 @@ export class WorkflowRunner {
                   imagePaths,
                   alreadyOnPage: ownership.navigated,
                   ownerAccount: acc,
+                  expectedSnippet: post.contentSnippet || '',
                 });
                 if (ok) {
                   this.store.markGroupBumped(grp.id, dateKey);
@@ -1020,7 +1026,9 @@ export class WorkflowRunner {
                 this._inFlightCrossPostIds.add(post.id);
                 let ok = false;
                 try {
-                  const ownership = await this._verifyOwnPostOnPage(page, postOwner, post.postUrl);
+                  const ownership = await this._verifyOwnPostOnPage(page, postOwner, post.postUrl, {
+                    expectedSnippet: post.contentSnippet || '',
+                  });
                   if (!ownership.allowed) {
                     if (ownership.status === 'mismatch') {
                       this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
@@ -1036,7 +1044,7 @@ export class WorkflowRunner {
                         level: 'info',
                         accountId: commenter.id,
                         flow: 'cross',
-                        message: `Bỏ qua bình luận chéo bài tại "${post.groupName}" vì "${commenter.name}" chưa xem được bài (có thể chưa tham gia nhóm kín này).`,
+                        message: `Bỏ qua bình luận chéo bài tại "${post.groupName}" vì "${commenter.name}" chưa tải được thông tin bài viết (kiểm tra xem nick đã vào nhóm hoặc bài còn tồn tại không).`,
                       });
                     }
                     continue;
@@ -1056,6 +1064,7 @@ export class WorkflowRunner {
                     imagePaths,
                     alreadyOnPage: ownership.navigated,
                     ownerAccount: postOwner,
+                    expectedSnippet: post.contentSnippet || '',
                   });
                   if (ok) {
                     this.store.markCrossCommented(post.id, commenter.id, dateKey);
