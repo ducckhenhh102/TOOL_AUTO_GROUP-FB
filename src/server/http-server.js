@@ -139,6 +139,7 @@ export function createHttpServer({
   realtimeWatcher,
   publicDir,
   checkIpFn = checkAccountIp,
+  getLanUrls = () => [],
 }) {
   const sseClients = new Set();
 
@@ -167,6 +168,7 @@ export function createHttpServer({
       ...snap,
       today,
       duplicateGroupUrls,
+      lanUrls: typeof getLanUrls === 'function' ? getLanUrls() : [],
       accounts: snap.accounts.map((a) => ({
         ...a,
         busy: queue.isBusy(a.id),

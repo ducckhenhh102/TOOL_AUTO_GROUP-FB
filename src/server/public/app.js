@@ -350,6 +350,14 @@ document.getElementById('sidebar-sys-status')?.addEventListener('click', () => {
   document.getElementById('btn-master-pause')?.click();
 });
 
+document.getElementById('sidebar-lan-pill')?.addEventListener('click', (e) => {
+  const url = e.currentTarget?.dataset?.url;
+  if (!url) return;
+  if (typeof window.copyPostUrl === 'function') {
+    window.copyPostUrl(url);
+  }
+});
+
 function parseUiSlot(raw) {
   const text = String(raw || '').trim();
   const r = text.match(/^(\d{2}):(\d{2})\s*(?:-|–|—|→)\s*(\d{2}):(\d{2})$/);
@@ -501,6 +509,19 @@ function renderAll() {
   if (sbRepliesEl) sbRepliesEl.textContent = sbTotals.replies;
   if (sbEngagesEl) sbEngagesEl.textContent = sbTotals.engages;
   if (sbAccMetaEl) sbAccMetaEl.textContent = `${sbTotals.ready}/${state.accounts.length} nick sẵn sàng`;
+
+  const lanPill = document.getElementById('sidebar-lan-pill');
+  const lanText = document.getElementById('sidebar-lan-text');
+  const primaryLan = Array.isArray(state.lanUrls) && state.lanUrls.length > 0 ? state.lanUrls[0] : '';
+  if (lanPill && lanText) {
+    if (primaryLan) {
+      lanPill.classList.remove('hidden');
+      lanPill.dataset.url = primaryLan;
+      lanText.textContent = `📱 ĐT: ${primaryLan.replace(/^https?:\/\//, '')}`;
+    } else {
+      lanPill.classList.add('hidden');
+    }
+  }
 
   renderOverview();
   renderAccounts();

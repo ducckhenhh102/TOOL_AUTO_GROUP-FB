@@ -18,8 +18,9 @@ powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 3456 -State List
 set "PATH=%~dp0runtime\node;%PATH%"
 
 echo ==================================================
-echo   DANG KHOI DONG TOOL TU DONG FACEBOOK GROUP
-echo   Bang dieu khien: http://127.0.0.1:3456
+echo   DANG KHOI DONG TOOL BY DUCCKHENNH
+echo   May tinh : http://127.0.0.1:3456
+echo   (Link xem tren dien thoai cung Wi-Fi hien ben duoi)
 echo   (Giu cua so nay mo khi tool dang chay)
 echo ==================================================
 echo.
