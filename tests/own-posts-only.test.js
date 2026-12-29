@@ -58,7 +58,7 @@ test('isOwnPostCommentNotification accepts ONLY exact notif_t=group_comment or e
   );
 });
 
-test('Replies on ALL own posts (tool or manual) inside selected enabled groups, ignores unselected/disabled groups and other people posts', async () => {
+test('Both notification paths ignore unsaved posts even in enabled groups and never auto-track them', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fb-own-grp-'));
   const store = new Store(dir);
   await store.init();
@@ -100,7 +100,7 @@ test('Replies on ALL own posts (tool or manual) inside selected enabled groups, 
           href: 'https://www.facebook.com/groups/2076393319729275/?post_id=100001&comment_id=c-tool&notif_t=group_comment&ref=notif',
           text: 'Khách 1 đã bình luận về bài viết của bạn trong xe ghép tb-hnoi',
         },
-        // Case 2: Own post published MANUALLY by account in selected group -> AUTO-TRACK & REPLY
+        // Case 2: Not saved in the dashboard, even though the group is enabled
         {
           href: 'https://www.facebook.com/groups/2076393319729275/?post_id=200002&comment_id=c-manual&notif_t=group_comment&ref=notif',
           text: 'Khách 2 đã bình luận về bài viết của bạn trong xe ghép tb-hnoi',
@@ -135,9 +135,9 @@ test('Replies on ALL own posts (tool or manual) inside selected enabled groups, 
   const wf = new WorkflowRunner({ store, browserManager, adapter, queue, sleep: async () => {}, rng: () => 0 });
   const res = await wf.runNotificationAndReplyScan({ includeFallback: false });
 
-  assert.equal(res.replied, 2);
+  assert.equal(res.replied, 1);
   assert.equal(repliedPostUrls.some((u) => u.includes('100001')), true);
-  assert.equal(repliedPostUrls.some((u) => u.includes('200002')), true);
+  assert.equal(repliedPostUrls.some((u) => u.includes('200002')), false);
   assert.equal(repliedPostUrls.some((u) => u.includes('300003')), false);
   assert.equal(repliedPostUrls.some((u) => u.includes('400004')), false);
   assert.equal(repliedPostUrls.some((u) => u.includes('500005')), false);
@@ -147,7 +147,8 @@ test('Replies on ALL own posts (tool or manual) inside selected enabled groups, 
     href: 'https://www.facebook.com/groups/2076393319729275/?post_id=600006&comment_id=c-rt-manual&notif_t=group_comment&ref=notif',
     text: 'Khách 6 đã bình luận về bài viết của bạn trong xe ghép tb-hnoi',
   });
-  assert.equal(rtManual.replied, 1);
+  assert.equal(rtManual.replied, 0);
+  assert.equal(store.listPosts().length, 1);
 
   const rtOther = await wf.handleRealtimeCommentNotification('a1', {
     href: 'https://www.facebook.com/groups/2076393319729275/?post_id=700007&comment_id=c-rt-other&notif_t=group_comment_follow&ref=notif',

@@ -148,6 +148,7 @@ function startFixtureServer() {
             </div>
             <div role="article" data-comment-id="c101">
               <a href="https://www.facebook.com/khach.hang.1?__tn__=R">Nguyễn Khách</a>
+              <a href="/groups/buy-sell-group/posts/777888?comment_id=c101">1 phút</a>
               <span data-comment-text>Giá bao nhiêu vậy shop?</span>
               <button onclick="document.getElementById('reply-c101').style.display='block'">Phản hồi</button>
               <div id="reply-c101" style="display:none">

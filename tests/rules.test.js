@@ -9,6 +9,13 @@ import {
   hasQuota,
 } from '../src/core/rules.js';
 
+test('Numeric Facebook identity takes precedence over display names', () => {
+  const owner = [{ fbProfileUrl: '/profile.php?id=1234', fbProfileName: 'Shop' }];
+  assert.equal(isOwnComment({ authorUrl: '/groups/g/user/9876/', authorName: 'Shop' }, owner), false);
+  assert.equal(isOwnComment({ authorUrl: '/people/New-name/1234/', authorName: 'New name' }, owner), true);
+  assert.equal(isOwnComment({ authorUrl: '/1234' }, owner), true);
+});
+
 test('isOwnComment matches both accounts across URL query noise and fallback name', () => {
   const own = [
     { fbProfileUrl: 'https://www.facebook.com/shop.nick1', fbProfileName: 'Shop A' },

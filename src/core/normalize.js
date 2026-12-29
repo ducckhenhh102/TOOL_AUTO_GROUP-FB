@@ -34,6 +34,29 @@ export function normalizeGroupUrl(rawUrl) {
   return `https://www.facebook.com/groups/${match[1]}`;
 }
 
+// Keep IDs as strings. A notification may carry the same ID in both the
+// path and query, but must never select two different posts.
+export function groupPostKey(rawUrl) {
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null;
+  const path = url.pathname.match(/^\/groups\/([^/]+)(?:\/(?:posts|permalink)\/(\d+))?\/?$/i);
+  if (!path) return null;
+  const local = ['localhost', '127.0.0.1'].includes(url.hostname);
+  if (!local && (!FB_HOSTS.has(url.hostname) || url.port)) return null;
+  const ids = path[2] ? [path[2]] : [];
+  for (const name of ['post_id', 'multi_permalinks', 'story_fbid']) {
+    ids.push(...url.searchParams.getAll(name));
+  }
+  if (!ids.length || !/^\d+$/.test(ids[0]) || ids.some(id => id !== ids[0])) return null;
+  const origin = local ? url.origin : 'https://www.facebook.com';
+  return `${origin}/groups/${path[1]}/posts/${ids[0]}`;
+}
+
 /**
  * Parses newline/comma separated group URLs, canonicalizing and deduplicating them.
  * @param {string} rawText
@@ -66,9 +89,9 @@ export function normalizeProfileUrl(rawUrl) {
     const id = url.searchParams.get('id');
     return id ? `https://www.facebook.com/profile.php?id=${id}` : null;
   }
-  const groupUserMatch = cleanPath.match(/^\/groups\/[^/]+\/user\/(\d+)$/i);
-  if (groupUserMatch) {
-    return `https://www.facebook.com/profile.php?id=${groupUserMatch[1]}`;
+  const numericProfile = cleanPath.match(/^\/(?:(?:groups\/[^/]+\/)?user\/|people\/[^/]+\/)?(\d+)$/i);
+  if (numericProfile) {
+    return `https://www.facebook.com/profile.php?id=${numericProfile[1]}`;
   }
   if (cleanPath === '/') return null;
   return `https://www.facebook.com${cleanPath}`;

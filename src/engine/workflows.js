@@ -1,8 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { getLocalDateKey, isWithinActiveHours, normalizeGroupUrl, parseTimeRangeSlot } from '../core/normalize.js';
+import { getLocalDateKey, groupPostKey, isWithinActiveHours, normalizeGroupUrl, parseTimeRangeSlot } from '../core/normalize.js';
 import {
-  cleanApprovedPostUrl,
   hasQuota,
   isOwnPostCommentNotification,
   selectBumpCandidateForGroup,
@@ -20,31 +19,18 @@ function randomBetweenMs(minSec, maxSec, rng) {
   return Math.round(min + rng() * (max - min));
 }
 
-function normalizeUrlBase(url) {
-  return String(url || '').split('?')[0].replace(/\/+$/, '').toLowerCase();
+function trackedPosts(store, accountId) {
+  return store.listPosts().filter(p =>
+    p.accountId === accountId && p.status === 'TRACKED' && groupPostKey(p.postUrl)
+  );
 }
 
-function toCanonicalPostScanUrl(rawHref) {
-  if (!rawHref || typeof rawHref !== 'string') return '';
-  let parsed;
-  try {
-    parsed = new URL(rawHref);
-  } catch {
-    return rawHref;
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (host === '127.0.0.1' || host === 'localhost') return rawHref;
-  const grp = normalizeGroupUrl(rawHref);
-  if (!grp) return rawHref;
-  const pathPid = parsed.pathname.match(/\/(?:posts|permalink)\/(\d+)/i)?.[1] || '';
-  const paramPid =
-    parsed.searchParams.get('post_id') ||
-    parsed.searchParams.get('multi_permalinks')?.split(',')[0]?.trim() ||
-    '';
-  const pid = pathPid || (/^\d+$/.test(paramPid) ? paramPid : '');
-  if (!pid) return rawHref;
-  const cid = parsed.searchParams.get('comment_id') || '';
-  return cid ? `${grp}/posts/${pid}/?comment_id=${encodeURIComponent(cid)}` : `${grp}/posts/${pid}/`;
+function matchNotification(posts, notif) {
+  const key = groupPostKey(notif?.href);
+  if (!key) return null;
+  const type = new URL(notif.href).searchParams.get('notif_t');
+  if (type && type.toLowerCase() !== 'group_comment') return null;
+  return posts.find(p => groupPostKey(p.postUrl) === key);
 }
 
 /**
@@ -413,38 +399,11 @@ export class WorkflowRunner {
     return { ...check, navigated: true };
   }
 
-  handlePostApprovalNotification(accountId, notif) {
-    if (!notif?.href) return { promoted: false };
-    const cleanUrl = cleanApprovedPostUrl(notif.href) || notif.href;
-    const notifGroup = normalizeGroupUrl(cleanUrl) || normalizeGroupUrl(notif.href);
-    const extractPid = (u) => {
-      try {
-        const parsed = new URL(String(u || ''));
-        const m = parsed.pathname.match(/\/(?:posts|permalink)\/(\d+)/i);
-        if (m) return m[1];
-        return parsed.searchParams.get('post_id') || parsed.searchParams.get('multi_permalinks')?.split(',')[0] || '';
-      } catch {
-        return '';
-      }
-    };
-    const normBase = (u) => {
-      try {
-        const parsed = new URL(String(u || ''));
-        return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
-      } catch {
-        return String(u || '').trim();
-      }
-    };
-
-    const notifPid = extractPid(cleanUrl) || extractPid(notif.href);
-    const cleanBase = normBase(cleanUrl);
-    const existingTracked = this.store.listPosts().find(
-      (p) =>
-        p.accountId === accountId &&
-        p.status === 'TRACKED' &&
-        p.postUrl &&
-        (normBase(p.postUrl) === cleanBase || (notifPid && extractPid(p.postUrl) === notifPid))
-    );
+  async handlePostApprovalNotification(accountId, notif, scanPage = null) {
+    const cleanUrl = groupPostKey(notif?.href);
+    const notifGroup = normalizeGroupUrl(cleanUrl);
+    if (!cleanUrl || !notifGroup) return { promoted: false };
+    const existingTracked = trackedPosts(this.store, accountId).find(p => groupPostKey(p.postUrl) === cleanUrl);
     if (existingTracked) {
       if (!existingTracked.approvedAt) {
         this.store.updatePost(existingTracked.id, { approvedAt: this.now() });
@@ -452,12 +411,46 @@ export class WorkflowRunner {
       return { promoted: false, alreadyTracked: true, postId: existingTracked.id };
     }
 
-    const matched = this.store.findPendingPostMatch(accountId, notif.text || '', '', cleanUrl);
+    const pending = this.store.pendingInGroup(accountId, notifGroup);
+    if (!pending.length || this.store.listPosts().some(p =>
+      p.status !== 'PENDING_APPROVAL' && groupPostKey(p.postUrl) === cleanUrl
+    )) return { promoted: false };
+
+    let matched = this.store.findPendingPostMatch(accountId, '', '', cleanUrl);
+    if (!matched && pending.some(p => !p.postUrl)) {
+      // Polling already owns this account's queue and worker page. Re-enqueuing
+      // inside it would deadlock. Live notifications use a separate worker tab.
+      if (!scanPage) {
+        const result = await this.queue.enqueue(accountId, {
+          kind: 'post',
+          priority: PRIORITY.REPLY,
+          label: 'Đối chiếu nội dung bài được duyệt',
+          run: () => this.browserManager.withAccountPage(
+            accountId, { headless: this.store.getSettings().headless },
+            page => this.handlePostApprovalNotification(accountId, notif, page)
+          ),
+        });
+        return result?.promoted ? result : { promoted: false };
+      }
+      const text = await this.adapter.readApprovedPostText(scanPage, cleanUrl);
+      if (this._isInterrupted(accountId)) return { promoted: false };
+      // Re-read after navigation: a row might have been removed or stopped.
+      matched = text?.trim() && this.store.findPendingPostMatch(accountId, '', text, cleanUrl);
+      if (!matched || !pending.some(p => p.id === matched.id)) {
+        this.store.addLog({
+          level: 'warn', accountId, flow: 'post',
+          message: `Giữ trạng thái chờ duyệt tại "${pending[0].groupName || notifGroup}" vì ${text?.trim() ? 'nội dung không khớp duy nhất một bài' : 'chưa đọc được nội dung bài viết'}. ${cleanUrl}`,
+        });
+        return { promoted: false };
+      }
+    }
     if (matched) {
       this.store.updatePost(matched.id, {
         status: 'TRACKED',
         postUrl: cleanUrl,
         approvedAt: this.now(),
+        pendingText: undefined,
+        requiresContentMatch: undefined,
       });
       this.store.addLog({
         level: 'info',
@@ -468,41 +461,123 @@ export class WorkflowRunner {
       return { promoted: true, postId: matched.id };
     }
 
-    // If user posted manually (or pending row was removed) in a selected enabled group, auto-add to table!
-    if (notifGroup && /\/(?:posts|permalink)\/\d+/i.test(cleanUrl)) {
-      const grp = this.store
-        .listGroups()
-        .find((g) => g.accountId === accountId && g.enabled !== false && normalizeGroupUrl(g.url) === notifGroup);
-      if (grp) {
-        const created = this.store.addPost({
-          accountId,
-          groupId: grp.id,
-          groupUrl: notifGroup,
-          groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
-          postUrl: cleanUrl,
-          contentSnippet: String(notif.text || 'Bài viết đã được quản trị viên duyệt').slice(0, 100),
-          status: 'TRACKED',
-          approvedAt: this.now(),
-          createdAt: this.now(),
-        });
+    return { promoted: false };
+  }
+
+  async _replyOnSavedPost(page, acc, post, { settings, dateKey, summary, realtime = false, notificationId = '' }) {
+    // A post can be stopped, reassigned or removed while a page loads or a reply is being typed.
+    const canReply = () => !this._isInterrupted(acc.id) && this.store.listPosts().some(p =>
+      p.id === post.id && p.accountId === acc.id && p.status === 'TRACKED' && p.postUrl === post.postUrl
+    );
+    if (!canReply()) return 0;
+    let alreadyOnPage = false;
+    if (!post.slotKey) {
+      const ownership = await this._verifyOwnPostOnPage(page, acc, post.postUrl, {
+        expectedSnippet: post.contentSnippet || '',
+      });
+      if (!canReply()) return 0;
+      if (!ownership.allowed) {
+        if (ownership.status === 'mismatch') {
+          this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
+        }
         this.store.addLog({
-          level: 'info',
-          accountId,
-          flow: 'post',
-          message: `Phát hiện bài vừa được quản trị viên duyệt tại "${grp.name || notifGroup}" — đã thêm vào bảng theo dõi.`,
+          level: 'warn', accountId: acc.id, flow: 'reply',
+          message: `Chặn trả lời vì không xác nhận được tác giả bài viết của "${acc.name}".`,
         });
-        return { promoted: true, created: true, postId: created.id };
+        return 0;
       }
+      alreadyOnPage = Boolean(ownership.navigated);
     }
 
-    return { promoted: false };
+    const comments = await this.adapter.extractPostComments(page, post.postUrl, {
+      fast: realtime, alreadyOnPage, notificationId,
+    });
+    if (!canReply()) return 0;
+    const label = post.groupName || post.postUrl;
+    if (notificationId && !comments.some(c => c.commentId === notificationId)) {
+      summary.retryable = true;
+      this.store.addLog({
+        level: 'warn', flow: 'reply', accountId: acc.id,
+        message: `Chưa thấy bình luận ${notificationId} trên bài đã lưu tại "${label}". Sẽ kiểm tra lại nếu còn thông báo.`,
+      });
+    }
+    const skipped = new Map();
+    const reasons = {
+      own_account: 'của chủ bài', replied_in_dom: 'đã có phản hồi của chủ bài',
+      unknown_author: 'chưa xác định được tác giả',
+      already_replied: 'đã trả lời trước đó', empty_comment: 'không đọc được nội dung',
+    };
+    this.store.updatePost(post.id, { lastScannedAt: this.now() });
+    let replyCount = post.replyCount || 0;
+    // Comments from sibling accounts still qualify on the owner's saved post.
+    const checkComment = current => shouldReplyToComment(
+      current, post.id, [this.store.getAccount(acc.id) || acc], this.store.getRepliedKeySet()
+    );
+    for (const c of comments) {
+      if (!canReply() || !hasQuota(this.store.getDailyStats(acc.id, dateKey), 'reply', settings)) break;
+      const decision = checkComment(c);
+      if (!decision.reply) {
+        skipped.set(decision.reason, (skipped.get(decision.reason) || 0) + 1);
+        continue;
+      }
+      const picked = pickTemplate(this.store.listTemplates('reply'), this.store.getLastUsedTemplateId('reply'), this.rng);
+      if (!picked) break;
+      this.store.markTemplateUsed('reply', picked.id);
+      const imagePaths = await this._resolveTemplateImages(picked.images, { single: true });
+      if (!canReply()) break;
+      const ok = await this.adapter.replyToComment(page, post.postUrl, c, picked.renderedText, {
+        fast: !realtime, alreadyOnPage: true, imagePaths,
+        canReply: current => canReply() && (!current || checkComment(current).reply),
+        onBlocked: (reason = 'Chưa bấm được nút Trả lời') => {
+          if (realtime) summary.retryable = true;
+          this.store.addLog({
+            level: 'warn', flow: 'reply', accountId: acc.id,
+            message: `${reason} tại "${label}" (ID ${c.commentId}). Chưa gửi, có thể thử lại ở lần quét sau.`,
+          });
+        },
+      });
+      if (!ok) continue;
+      this.store.recordReply(decision.key, { postId: post.id, authorName: c.authorName });
+      this.store.incrementDailyStat(acc.id, 'reply', dateKey);
+      this.store.updatePost(post.id, { replyCount: ++replyCount, lastCustomerCommentAt: this.now() });
+      this.store.addCommentRecord({
+        type: 'reply',
+        accountId: acc.id,
+        postOwnerAccountId: post.accountId,
+        postId: post.id,
+        postUrl: post.postUrl,
+        groupId: post.groupId,
+        groupUrl: post.groupUrl,
+        groupName: post.groupName,
+        targetAuthor: c.authorName || 'Khách',
+        commentText: picked.renderedText,
+        hasImage: imagePaths.length > 0,
+        createdAt: this.now(),
+      });
+      summary.replied += 1;
+      this.store.addLog({
+        level: 'info', accountId: acc.id, flow: 'reply',
+        message: `${realtime ? 'Real-time: ' : ''}Đã trả lời bình luận của "${c.authorName || 'khách'}" trên "${post.groupName || post.postUrl}".`,
+      });
+      if (!realtime) {
+        const delay = randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng);
+        if (!(await this._interruptibleSleep(acc.id, delay))) break;
+      }
+    }
+    if (skipped.size || !comments.length) {
+      const details = Array.from(skipped, ([why, count]) => `${count} ${reasons[why] || why}`).join(', ');
+      this.store.addLog({
+        level: 'info', flow: 'reply', accountId: acc.id,
+        message: `"${label}" — ${details ? 'Đã bỏ qua ' + details : 'Chưa tìm thấy bình luận khớp ID bài viết'}.`,
+      });
+    }
+    return comments.length;
   }
 
   async runNotificationAndReplyScan({ manual = false, includeFallback = true, accountId = null } = {}) {
     const settings = this.store.getSettings();
     const nowMs = this.now();
     const dateKey = getLocalDateKey(new Date(nowMs));
-    const allAccounts = this.store.listAccounts();
     let activeAccounts = this._activeAccounts();
     if (accountId) {
       activeAccounts = activeAccounts.filter((a) => a.id === accountId);
@@ -522,18 +597,6 @@ export class WorkflowRunner {
         this.store.updatePost(p.id, { status: 'STOPPED' });
       }
     }
-
-    const extractPostNumericId = (u) => {
-      const str = String(u || '');
-      const pathMatch = str.match(/\/(?:posts|permalink)\/(\d+)/i);
-      if (pathMatch) return pathMatch[1];
-      try {
-        const parsed = new URL(str);
-        return parsed.searchParams.get('post_id') || '';
-      } catch {
-        return '';
-      }
-    };
 
     const extractCommentId = (u) => {
       try {
@@ -555,95 +618,35 @@ export class WorkflowRunner {
               const { commentNotifications, approvalNotifications } = await this.adapter.scanNotifications(page);
 
               for (const approval of approvalNotifications) {
-                const res = this.handlePostApprovalNotification(acc.id, approval);
+                const res = await this.handlePostApprovalNotification(acc.id, approval, page);
                 if (res.promoted) summary.promoted += 1;
               }
 
-              const allAccPosts = this.store.listPosts().filter((p) => p.accountId === acc.id && p.postUrl);
-              const accPosts = allAccPosts.filter((p) => p.status === 'TRACKED');
-              const enabledGroups = this.store.listGroups().filter((g) => g.accountId === acc.id && g.enabled !== false);
+              const accPosts = trackedPosts(this.store, acc.id);
               const repliedSet = this.store.getRepliedKeySet();
-              const targetPostsMap = new Map();
-
+              const targets = new Set();
+              const notified = new Map();
               for (const notif of commentNotifications) {
-                const notifCid = extractCommentId(notif.href);
-                if (notifCid && repliedSet.has(notifCid)) continue;
-
-                const notifBase = normalizeUrlBase(notif.href);
-                const notifPid = extractPostNumericId(notif.href);
-                const notifGroup = normalizeGroupUrl(notif.href);
-                const isStrictOwnPost = isOwnPostCommentNotification(notif.href, notif.text);
-
-                // 1. Check posts already known for this account (if user manually STOPPED a post, do not re-create it)
-                const anyKnownPost = allAccPosts.find(
-                  (p) => normalizeUrlBase(p.postUrl) === notifBase || (notifPid && extractPostNumericId(p.postUrl) === notifPid)
-                );
-                if (anyKnownPost && anyKnownPost.status === 'STOPPED') continue;
-                let matchedPost = anyKnownPost && anyKnownPost.status === 'TRACKED' ? anyKnownPost : null;
-
-                // Reject explicitly non-own-post notifications (e.g. group_comment_follow / other author)
-                if (!matchedPost && !isStrictOwnPost) continue;
-                if (matchedPost) {
-                  let nt = '';
-                  try {
-                    nt = (new URL(notif.href).searchParams.get('notif_t') || '').toLowerCase();
-                  } catch {
-                    // ignore
-                  }
-                  if (nt && nt !== 'group_comment') continue;
-                }
-
-                // 2. If user posted MANUALLY in one of their SELECTED (enabled) groups, verify ownership on-page before saving!
-                if (!matchedPost && isStrictOwnPost && notifGroup && notifPid) {
-                  const grp = enabledGroups.find((g) => normalizeGroupUrl(g.url) === notifGroup);
-                  if (grp) {
-                    const canonicalPostUrl = `${notifGroup}/posts/${notifPid}`;
-                    const pendingKey = `candidate:${notifPid}`;
-                    if (!targetPostsMap.has(pendingKey)) {
-                      targetPostsMap.set(pendingKey, {
-                        post: null,
-                        pendingCreate: {
-                          accountId: acc.id,
-                          groupId: grp.id,
-                          groupUrl: notifGroup,
-                          groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
-                          postUrl: canonicalPostUrl,
-                          contentSnippet: String(notif.text || 'Bài đăng thủ công của tài khoản').slice(0, 100),
-                          status: 'TRACKED',
-                          createdAt: this.now(),
-                        },
-                        scanUrl: toCanonicalPostScanUrl(notif.href),
-                      });
-                    }
-                  }
-                }
-
-                if (matchedPost) {
-                  targetPostsMap.set(matchedPost.id, {
-                    post: matchedPost,
-                    pendingCreate: null,
-                    scanUrl: toCanonicalPostScanUrl(notif.href),
-                  });
+                const cid = extractCommentId(notif.href);
+                if (cid && repliedSet.has(cid)) continue;
+                const post = matchNotification(accPosts, notif);
+                if (post) {
+                  targets.add(post);
+                  if (cid && !notified.has(post)) notified.set(post, cid);
                 }
               }
 
               if (manual) {
                 const trackWindowMs = (settings.trackWindowDays ?? 7) * 24 * 3600_000;
                 for (const p of accPosts) {
-                  if (nowMs - (p.createdAt || 0) <= trackWindowMs && !targetPostsMap.has(p.id)) {
-                    targetPostsMap.set(p.id, { post: p, pendingCreate: null, scanUrl: p.postUrl });
-                  }
+                  if (nowMs - (p.createdAt || 0) <= trackWindowMs) targets.add(p);
                 }
               } else if (includeFallback) {
-                for (const p of selectFallbackSweepPosts(accPosts, nowMs, settings)) {
-                  if (!targetPostsMap.has(p.id)) {
-                    targetPostsMap.set(p.id, { post: p, pendingCreate: null, scanUrl: p.postUrl });
-                  }
-                }
+                for (const p of selectFallbackSweepPosts(accPosts, nowMs, settings)) targets.add(p);
               }
 
               let foundComments = 0;
-              for (const entry of targetPostsMap.values()) {
+              for (const post of targets) {
                 if (this._isInterrupted(acc.id)) break;
                 if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'reply', settings)) {
                   this.store.addLog({
@@ -654,101 +657,16 @@ export class WorkflowRunner {
                   });
                   break;
                 }
-
-                const { scanUrl, pendingCreate } = entry;
-                let { post } = entry;
-
-                // Posts published directly by our own tool (non-empty slotKey) are already verified as own posts;
-                // skip brittle DOM author scraping that can misread Facebook sidebar contacts.
-                let alreadyNavigated = false;
-                if (!post || !post.slotKey) {
-                  const ownership = await this._verifyOwnPostOnPage(page, acc, scanUrl, {
-                    expectedSnippet: post?.contentSnippet || '',
-                  });
-                  alreadyNavigated = Boolean(ownership.navigated);
-                  if (!ownership.allowed) {
-                    if (post && ownership.status === 'mismatch') {
-                      this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
-                    }
-                    const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
-                    this.store.addLog({
-                      level: 'warn',
-                      accountId: acc.id,
-                      flow: 'reply',
-                      message: `Chặn trả lời: bài viết là của "${otherAuthor}", không phải của "${acc.name}"${post && ownership.status === 'mismatch' ? ' — đã ngừng theo dõi bài này' : ''}.`,
-                    });
-                    continue;
-                  }
-                }
-
-                if (!post && pendingCreate) {
-                  post = this.store.addPost(pendingCreate);
-                  accPosts.unshift(post);
-                }
-                if (!post) continue;
-
-                const comments = await this.adapter.extractPostComments(page, scanUrl, { alreadyOnPage: alreadyNavigated });
-                foundComments += comments.length;
-                this.store.updatePost(post.id, { lastScannedAt: this.now() });
-                let currentReplyCount = post.replyCount || 0;
-
-                for (const c of comments) {
-                  if (this._isInterrupted(acc.id)) break;
-                  if (!hasQuota(this.store.getDailyStats(acc.id, dateKey), 'reply', settings)) break;
-                  // Skip only the post owner's own comments; reply to everyone else (including sibling cross-comments)
-                  const decision = shouldReplyToComment(c, post.id, [acc], this.store.getRepliedKeySet());
-                  if (!decision.reply) continue;
-
-                  const picked = pickTemplate(this.store.listTemplates('reply'), this.store.getLastUsedTemplateId('reply'), this.rng);
-                  if (!picked) break;
-                  this.store.markTemplateUsed('reply', picked.id);
-                  const imagePaths = await this._resolveTemplateImages(picked.images, { single: true });
-
-                  const ok = await this.adapter.replyToComment(page, scanUrl, c, picked.renderedText, {
-                    fast: true,
-                    alreadyOnPage: true,
-                    imagePaths,
-                  });
-                  if (ok) {
-                    currentReplyCount += 1;
-                    this.store.recordReply(decision.key, { postId: post.id, authorName: c.authorName });
-                    this.store.incrementDailyStat(acc.id, 'reply', dateKey);
-                    this.store.updatePost(post.id, {
-                      replyCount: currentReplyCount,
-                      lastCustomerCommentAt: this.now(),
-                    });
-                    this.store.addCommentRecord({
-                      type: 'reply',
-                      accountId: acc.id,
-                      postOwnerAccountId: post.accountId,
-                      postId: post.id,
-                      postUrl: post.postUrl || scanUrl,
-                      groupId: post.groupId,
-                      groupUrl: post.groupUrl,
-                      groupName: post.groupName,
-                      targetAuthor: c.authorName || 'Khách',
-                      commentText: picked.renderedText,
-                      hasImage: imagePaths.length > 0,
-                      createdAt: this.now(),
-                    });
-                    summary.replied += 1;
-                    this.store.addLog({
-                      level: 'info',
-                      accountId: acc.id,
-                      flow: 'reply',
-                      message: `Đã trả lời bình luận của "${c.authorName || 'khách'}" trên "${post.groupName || post.postUrl}".`,
-                    });
-                    const keepGoing = await this._interruptibleSleep(acc.id, randomBetweenMs(settings.commentDelayMinSec, settings.commentDelayMaxSec, this.rng));
-                    if (!keepGoing) break;
-                  }
-                }
+                foundComments += await this._replyOnSavedPost(page, acc, post, {
+                  settings, dateKey, summary, notificationId: notified.get(post),
+                });
               }
 
               this.store.addLog({
                 level: 'info',
                 accountId: acc.id,
                 flow: 'reply',
-                message: `Quét xong ${targetPostsMap.size} bài (${commentNotifications.length} thông báo bình luận nhóm, ${foundComments} bình luận, đã trả lời ${summary.replied} khách).`,
+                message: `Quét xong ${targets.size} bài (${commentNotifications.length} thông báo bình luận nhóm, ${foundComments} bình luận, đã trả lời ${summary.replied} khách).`,
               });
             });
           },
@@ -771,22 +689,10 @@ export class WorkflowRunner {
 
     if (!isOwnPostCommentNotification(notif?.href, notif?.text)) return { replied: 0 };
 
-    let notifCid = '';
-    let notifPid = '';
-    try {
-      const u = new URL(String(notif?.href || ''));
-      notifCid = u.searchParams.get('comment_id') || '';
-      notifPid = u.searchParams.get('post_id') || '';
-    } catch {
-      // ignore
-    }
-    if (!notifPid) {
-      const m = String(notif?.href || '').match(/\/(?:posts|permalink)\/(\d+)/i);
-      if (m) notifPid = m[1];
-    }
-    if (notifCid && this.store.hasReplied(notifCid)) return { replied: 0 };
-
-    const allAccounts = this.store.listAccounts();
+    const cid = new URL(notif.href).searchParams.get('comment_id');
+    if (cid && this.store.hasReplied(cid)) return { replied: 0 };
+    const post = matchNotification(trackedPosts(this.store, accountId), notif);
+    if (!post) return { replied: 0 };
     const summary = { replied: 0 };
 
     await this.queue.enqueue(accountId, {
@@ -795,125 +701,8 @@ export class WorkflowRunner {
       label: 'Real-time trả lời bình luận mới',
       run: async () => {
         if (!hasQuota(this.store.getDailyStats(accountId, dateKey), 'reply', settings)) return;
-
-        const notifGroup = normalizeGroupUrl(notif.href);
-        const allAccPosts = this.store.listPosts().filter((p) => p.accountId === accountId && p.postUrl);
-        const enabledGroups = this.store.listGroups().filter((g) => g.accountId === accountId && g.enabled !== false);
-
-        const anyKnown = allAccPosts.find((p) => {
-          if (notifPid && String(p.postUrl || '').includes(notifPid)) return true;
-          return normalizeUrlBase(p.postUrl) === normalizeUrlBase(notif.href);
-        });
-        if (anyKnown && anyKnown.status === 'STOPPED') return;
-        let post = anyKnown && anyKnown.status === 'TRACKED' ? anyKnown : null;
-
-        let pendingCreate = null;
-        if (!post && notifGroup && notifPid) {
-          const grp = enabledGroups.find((g) => normalizeGroupUrl(g.url) === notifGroup);
-          if (!grp) return;
-          pendingCreate = {
-            accountId,
-            groupId: grp.id,
-            groupUrl: notifGroup,
-            groupName: grp.name || notifGroup.split('/groups/')[1] || 'Nhóm Facebook',
-            postUrl: `${notifGroup}/posts/${notifPid}`,
-            contentSnippet: String(notif.text || 'Bài đăng thủ công của tài khoản').slice(0, 100),
-            status: 'TRACKED',
-            createdAt: this.now(),
-          };
-        }
-        if (!post && !pendingCreate) return;
-
-        const canonicalScanUrl = toCanonicalPostScanUrl(notif.href);
-        const targetLabel = post?.groupName || pendingCreate?.groupName || post?.postUrl || canonicalScanUrl;
-        this.store.addLog({
-          level: 'info',
-          accountId,
-          flow: 'reply',
-          message: `Real-time: Phát hiện bình luận mới tại "${targetLabel}", đang kiểm tra bình luận...`,
-        });
-
         await this.browserManager.withAccountPage(accountId, { headless: settings.headless }, async (page) => {
-          let alreadyNavigated = false;
-          if (!post || !post.slotKey) {
-            const ownership = await this._verifyOwnPostOnPage(page, acc, canonicalScanUrl, {
-              expectedSnippet: post?.contentSnippet || '',
-            });
-            alreadyNavigated = Boolean(ownership.navigated);
-            if (!ownership.allowed) {
-              if (post && ownership.status === 'mismatch') {
-                this.store.updatePost(post.id, { status: 'STOPPED', bumpEnabled: false });
-              }
-              const otherAuthor = ownership.postAuthor?.authorName || 'người khác';
-              this.store.addLog({
-                level: 'warn',
-                accountId,
-                flow: 'reply',
-                message: `Real-time: Chặn trả lời vì bài viết là của "${otherAuthor}", không phải bài của "${acc.name}".`,
-              });
-              return;
-            }
-          }
-
-          if (!post && pendingCreate) {
-            post = this.store.addPost(pendingCreate);
-          }
-          if (!post) return;
-
-          const comments = await this.adapter.extractPostComments(page, canonicalScanUrl, {
-            fast: true,
-            alreadyOnPage: alreadyNavigated,
-          });
-          this.store.updatePost(post.id, { lastScannedAt: this.now() });
-          let currentReplyCount = post.replyCount || 0;
-
-          for (const c of comments) {
-            if (this._isInterrupted(accountId)) break;
-            if (!hasQuota(this.store.getDailyStats(accountId, dateKey), 'reply', settings)) break;
-            // Skip only the post owner's own comments; reply to everyone else (including sibling cross-comments)
-            const decision = shouldReplyToComment(c, post.id, [acc], this.store.getRepliedKeySet());
-            if (!decision.reply) continue;
-
-            const picked = pickTemplate(this.store.listTemplates('reply'), this.store.getLastUsedTemplateId('reply'), this.rng);
-            if (!picked) break;
-            this.store.markTemplateUsed('reply', picked.id);
-            const imagePaths = await this._resolveTemplateImages(picked.images, { single: true });
-
-            const ok = await this.adapter.replyToComment(page, canonicalScanUrl, c, picked.renderedText, {
-              alreadyOnPage: true,
-              imagePaths,
-            });
-            if (ok) {
-              currentReplyCount += 1;
-              this.store.recordReply(decision.key, { postId: post.id, authorName: c.authorName });
-              this.store.incrementDailyStat(accountId, 'reply', dateKey);
-              this.store.updatePost(post.id, {
-                replyCount: currentReplyCount,
-                lastCustomerCommentAt: this.now(),
-              });
-              this.store.addCommentRecord({
-                type: 'reply',
-                accountId,
-                postOwnerAccountId: post.accountId,
-                postId: post.id,
-                postUrl: post.postUrl || canonicalScanUrl,
-                groupId: post.groupId,
-                groupUrl: post.groupUrl,
-                groupName: post.groupName,
-                targetAuthor: c.authorName || 'Khách',
-                commentText: picked.renderedText,
-                hasImage: imagePaths.length > 0,
-                createdAt: this.now(),
-              });
-              summary.replied += 1;
-              this.store.addLog({
-                level: 'info',
-                accountId,
-                flow: 'reply',
-                message: `Real-time: Đã trả lời ngay bình luận của "${c.authorName || 'khách'}" trên "${post.groupName || post.postUrl}".`,
-              });
-            }
-          }
+          await this._replyOnSavedPost(page, acc, post, { settings, dateKey, summary, realtime: true, notificationId: cid });
         });
       },
     });

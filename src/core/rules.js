@@ -134,25 +134,40 @@ export function isPostAuthoredByAccount(postAuthor, account) {
   return 'mismatch';
 }
 
+function profileName(name) {
+  return normalizeText(String(name || '').normalize('NFC').replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ''));
+}
+
+const numericProfile = /\/profile\.php\?id=\d+$/;
+
 /**
  * Checks if a comment belongs to any of the user's configured Facebook accounts.
  * @param {{ authorUrl?: string, authorName?: string }} comment
  * @param {Array<{ fbProfileUrl?: string, fbProfileName?: string }>} ownAccounts
  * @returns {boolean}
  */
-export function isOwnComment(comment, ownAccounts = []) {
+export function isOwnComment(comment, ownAccounts = [], postAuthor = comment?.postAuthor) {
   const commentUrl = normalizeProfileUrl(comment?.authorUrl || '');
-  const commentName = normalizeText(comment?.authorName || '');
+  const commentName = profileName(comment?.authorName);
+  if (commentUrl === 'https://www.facebook.com/me' || ['bạn', 'you'].includes(commentName)) return true;
 
   for (const acc of ownAccounts) {
     const accUrl = normalizeProfileUrl(acc?.fbProfileUrl || '');
     if (commentUrl && accUrl && commentUrl.toLowerCase() === accUrl.toLowerCase()) {
       return true;
     }
-    const accName = normalizeText(acc?.fbProfileName || '');
-    if ((!commentUrl || !accUrl) && commentName && accName && commentName === accName) {
-      return true;
+    // A vanity URL and a numeric group link can point to the same person.
+    // Two distinct numeric IDs, however, identify different people even with the same name.
+    if (numericProfile.test(commentUrl) && numericProfile.test(accUrl)) continue;
+    const accName = profileName(acc?.fbProfileName);
+    if (accName && numericProfile.test(commentUrl) && accName === profileName(postAuthor?.authorName)) {
+      const headerUrl = normalizeProfileUrl(postAuthor.authorUrl);
+      if (numericProfile.test(headerUrl)) {
+        if (commentUrl === headerUrl) return true;
+        continue;
+      }
     }
+    if (commentName && commentName === accName) return true;
   }
   return false;
 }
@@ -165,7 +180,7 @@ export function isOwnComment(comment, ownAccounts = []) {
  * @param {Set<string>} repliedKeys
  * @returns {{ reply: boolean, key: string, reason: string }}
  */
-export function shouldReplyToComment(comment, postId, ownAccounts, repliedKeys) {
+export function shouldReplyToComment(comment, postId, ownAccounts = [], repliedKeys) {
   const key = comment?.commentId
     ? String(comment.commentId)
     : buildCommentFingerprint(postId, comment?.authorUrl || comment?.authorName || '', comment?.text || '');
@@ -173,7 +188,13 @@ export function shouldReplyToComment(comment, postId, ownAccounts, repliedKeys) 
   if (isOwnComment(comment, ownAccounts)) {
     return { reply: false, key, reason: 'own_account' };
   }
-  if (comment?.alreadyRepliedInDom) {
+  if (!profileName(comment?.authorName)) {
+    const url = normalizeProfileUrl(comment?.authorUrl);
+    if (!url || ownAccounts.some(acc => numericProfile.test(url) !== numericProfile.test(normalizeProfileUrl(acc.fbProfileUrl)))) {
+      return { reply: false, key, reason: 'unknown_author' };
+    }
+  }
+  if (comment?.alreadyRepliedInDom || comment?.replyAuthors?.some(author => isOwnComment(author, ownAccounts, comment.postAuthor))) {
     return { reply: false, key, reason: 'replied_in_dom' };
   }
   if (repliedKeys && repliedKeys.has(key)) {

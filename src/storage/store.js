@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import EventEmitter from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { getLocalDateKey, normalizeGroupUrl, normalizeText, normalizeTimeRangeSlots } from '../core/normalize.js';
+import { getLocalDateKey, groupPostKey, normalizeGroupUrl, normalizeText, normalizeTimeRangeSlots } from '../core/normalize.js';
 import { DEFAULT_ACCOUNT_NETWORK, normalizeNetworkConfig } from '../core/network.js';
 
 export const VIEWPORT_PRESETS = Object.freeze(
@@ -191,6 +191,21 @@ export class Store extends EventEmitter {
         dailyStats: loaded.dailyStats || {},
         logs: Array.isArray(loaded.logs) ? loaded.logs.slice(-500) : [],
       };
+      // Restore the safeguard for pending batches saved by earlier versions.
+      const firstPending = new Map();
+      for (const post of this.data.posts) {
+        if (post.status !== 'PENDING_APPROVAL') continue;
+        const group = normalizeGroupUrl(post.groupUrl);
+        if (!group) continue;
+        const key = `${post.accountId}::${group}`;
+        const other = firstPending.get(key);
+        if (other) {
+          other.requiresContentMatch = true;
+          post.requiresContentMatch = true;
+        } else {
+          firstPending.set(key, post);
+        }
+      }
     } else {
       this.data = base;
       await this._writeNow();
@@ -205,10 +220,12 @@ export class Store extends EventEmitter {
   async _writeNow() {
     if (!this._dirty && (await this._exists(this.dbPath))) return;
     const json = JSON.stringify(this.data, null, 2);
+    // Only clear the change represented by this snapshot. Updates arriving
+    // during the async write must stay dirty for the next queued write.
+    this._dirty = false;
     try {
       await fs.writeFile(this.tmpPath, json, 'utf8');
       await fs.rename(this.tmpPath, this.dbPath);
-      this._dirty = false;
       await fs.copyFile(this.dbPath, this.bakPath).catch(() => {});
     } catch (err) {
       this._dirty = true;
@@ -580,6 +597,16 @@ export class Store extends EventEmitter {
       createdAt: input.createdAt || now,
       updatedAt: now,
     };
+    if (post.status === 'PENDING_APPROVAL') {
+      // The dashboard snippet is truncated. Save the actual rendered text until approval.
+      post.pendingText = String(input.contentSnippet || '');
+      const siblings = this.pendingInGroup(post.accountId, post.groupUrl);
+      if (siblings.length) {
+        // The last remaining row must still be verified after earlier approvals.
+        post.requiresContentMatch = true;
+        for (const sibling of siblings) sibling.requiresContentMatch = true;
+      }
+    }
     this.data.posts.unshift(post);
     this._emitState();
     return { ...post };
@@ -603,35 +630,28 @@ export class Store extends EventEmitter {
     return false;
   }
 
-  findPendingPostMatch(accountId, groupNameOrText = '', snippet = '', postOrGroupHref = '') {
-    const haystack = normalizeText(groupNameOrText);
-    const normSnippet = normalizeText(snippet);
-    const notifGroupUrl = normalizeGroupUrl(postOrGroupHref);
-    const pending = this.data.posts.filter((p) => p.accountId === accountId && p.status === 'PENDING_APPROVAL');
-    if (pending.length === 0) return null;
+  pendingInGroup(accountId, href) {
+    const group = normalizeGroupUrl(href);
+    if (!group) return [];
+    return this.data.posts.filter(p => p.accountId === accountId &&
+      p.status === 'PENDING_APPROVAL' && normalizeGroupUrl(p.groupUrl) === group);
+  }
 
-    if (notifGroupUrl) {
-      const byUrl = pending.find((p) => normalizeGroupUrl(p.groupUrl) === notifGroupUrl);
-      if (byUrl) return { ...byUrl };
-    }
+  findPendingPostMatch(accountId, _notificationText = '', postText = '', href = '') {
+    const key = groupPostKey(href);
+    if (!key) return null;
+    const pending = this.pendingInGroup(accountId, href);
+    const known = pending.filter(p => p.postUrl && groupPostKey(p.postUrl) === key);
+    if (known.length) return known.length === 1 ? { ...known[0] } : null;
 
-    if (normSnippet) {
-      const bySnippet = pending.find((p) => {
-        const s = normalizeText(p.contentSnippet);
-        return s && (normSnippet.includes(s.slice(0, 24)) || s.includes(normSnippet.slice(0, 24)));
-      });
-      if (bySnippet) return { ...bySnippet };
-    }
-
-    if (haystack) {
-      const byGroup = pending.find((p) => {
-        const gName = normalizeText(p.groupName);
-        return gName && haystack.includes(gName);
-      });
-      if (byGroup) return { ...byGroup };
-    }
-
-    return !notifGroupUrl && pending.length === 1 ? { ...pending[0] } : null;
+    const normalize = text => normalizeText(text).normalize('NFC').replace(/[\u200B\uFEFF]/g, '');
+    const content = normalize(postText);
+    const matches = pending.filter(p => {
+      if (p.postUrl) return false;
+      if (!content) return pending.length === 1 && !p.requiresContentMatch;
+      return normalize(p.pendingText ?? p.contentSnippet) === content;
+    });
+    return matches.length === 1 ? { ...matches[0] } : null;
   }
 
   hasReplied(key) {

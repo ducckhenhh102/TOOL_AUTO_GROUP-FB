@@ -1,4 +1,4 @@
-import { normalizeGroupUrl, normalizeProfileUrl, normalizeText } from '../core/normalize.js';
+import { groupPostKey, normalizeGroupUrl, normalizeProfileUrl, normalizeText } from '../core/normalize.js';
 import { isOwnPostCommentNotification, isPostApprovalNotification, isPostAuthoredByAccount, cleanApprovedPostUrl } from '../core/rules.js';
 import { CheckpointError } from './browser-manager.js';
 import { FB_SELECTORS } from './selectors.js';
@@ -69,6 +69,39 @@ async function firstClickableTab(root, selectors, timeout = 1200) {
 
 function isLocalFixture(page) {
   return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(page.url());
+}
+
+// Runs in the page both while waiting for Facebook to mount the composer
+// and just before sending. Only a new editor tied to this comment qualifies.
+function locateReplyEditor({ article, before }) {
+  if (!article.isConnected) return null;
+  const selector = '[role="textbox"][contenteditable="true"]';
+  const editors = Array.from(document.querySelectorAll(selector));
+  const visible = el => !before.includes(el) && el.getClientRects().length &&
+    getComputedStyle(el).visibility === 'visible' &&
+    !el.closest('[aria-hidden="true"],[inert],[data-testid="comment-box-main"]');
+  const inside = editors.filter(el => visible(el) && el.closest('[role="article"]') === article);
+  if (inside.length) return inside.length === 1 ? { index: editors.indexOf(inside[0]) } : null;
+
+  // A reply form may be a sibling of the comment or of its wrapping divs.
+  // Stop before crossing another comment, post or dialog.
+  for (let branch = article; branch && branch.parentElement; branch = branch.parentElement) {
+    if (branch !== article && (branch.matches('main,body,[role="main"],[role="article"],[role="dialog"]') ||
+      branch.querySelectorAll('[role="article"]').length !== 1)) break;
+    const next = branch.nextElementSibling;
+    if (!next || next.matches('[role="article"],[role="dialog"]') ||
+      next.querySelector('[role="article"],[role="dialog"]')) continue;
+    const candidates = editors.filter(el => visible(el) && next.contains(el));
+    if (candidates.length > 1) return null;
+    if (!candidates.length) continue;
+    const box = candidates[0];
+    const label = box.getAttribute('aria-label') || box.getAttribute('aria-placeholder') || '';
+    const replyLabel = /^(trả lời|phản hồi|reply|write a reply)/i.test(label);
+    if (branch !== article && !replyLabel) return null;
+    if (!replyLabel && (label || document.activeElement !== box)) return null;
+    return { index: editors.indexOf(box) };
+  }
+  return null;
 }
 
 async function humanPause(page, minMs, maxMs) {
@@ -278,6 +311,51 @@ export class FacebookAdapter {
       await humanPause(page, 1000, 2200);
     }
     return attached;
+  }
+
+  async readApprovedPostText(page, postUrl) {
+    const key = groupPostKey(postUrl);
+    if (!key) return '';
+    await page.goto(key, { waitUntil: 'domcontentloaded' });
+    await assertAuthenticated(page);
+    if (groupPostKey(page.url()) !== key) return '';
+
+    const messages = page.locator(
+      '[data-ad-preview="message"], [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"]'
+    );
+    await messages.first().waitFor({ state: 'attached', timeout: 7000 }).catch(() => {});
+    const readTarget = async () => {
+      const rows = await messages.evaluateAll(nodes => {
+        const rows = [];
+        for (const [index, node] of nodes.entries()) {
+          if (!node.getClientRects().length || nodes.some(other => other !== node && other.contains(node))) continue;
+          const article = node.closest('[role="article"]');
+          if (!article || article.parentElement?.closest('[role="article"]') ||
+            article.hasAttribute('data-comment-id') ||
+            /^(bình luận|phản hồi|trả lời|comment by|reply by)/i.test(article.getAttribute('aria-label') || '')) continue;
+          const links = Array.from(article.querySelectorAll('a[href]'))
+            .filter(a => a.closest('[role="article"]') === article && !node.contains(a) &&
+              !a.href.includes('comment_id=') && /\/(posts|permalink)\/|[?&](post_id|multi_permalinks|story_fbid)=/.test(a.href))
+            .map(a => a.href);
+          rows.push({ index, links, text: node.innerText.trim() });
+        }
+        return rows;
+      });
+      if (groupPostKey(page.url()) !== key) return null;
+      const matches = rows.filter(r => r.links.length && r.links.every(link => groupPostKey(link) === key));
+      if (matches.length === 1) return matches[0];
+      return rows.length === 1 && !rows[0].links.length ? rows[0] : null;
+    };
+
+    const row = await readTarget();
+    if (!row) return '';
+    const more = messages.nth(row.index).getByRole('button', { name: /^(xem thêm|see more)$/i });
+    if (!(await more.count())) return row.text;
+    if ((await more.count()) !== 1) return '';
+    await more.click({ timeout: 2000 });
+    await more.waitFor({ state: 'hidden', timeout: 2500 }).catch(() => {});
+    const expanded = await readTarget();
+    return expanded && expanded.text !== row.text ? expanded.text : '';
   }
 
   async detectPostAuthor(page, { targetUrl = '', expectedSnippet = '', expectedAuthorName = '', expectedAuthorUrl = '' } = {}) {
@@ -969,7 +1047,7 @@ export class FacebookAdapter {
       .catch(() => {});
   }
 
-  async extractPostComments(page, postUrl, { fast = false, alreadyOnPage = false } = {}) {
+  async extractPostComments(page, postUrl, { fast = false, alreadyOnPage = false, notificationId = '' } = {}) {
     if (!alreadyOnPage) {
       await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
     }
@@ -995,7 +1073,29 @@ export class FacebookAdapter {
       }
     }
 
-    return page.evaluate(() => {
+    const comments = await this._commentsOnPost(page, postUrl);
+    // Facebook may initially show only ranked comments. Reopen the saved post
+    // with the numeric comment ID, never the incoming notification URL.
+    const key = groupPostKey(postUrl);
+    if (!key || groupPostKey(page.url()) !== key || !/^\d+$/.test(notificationId) ||
+        comments.some(c => c.commentId === notificationId)) return comments;
+    const focused = new URL(postUrl);
+    focused.searchParams.set('comment_id', notificationId);
+    await page.goto(focused.href, { waitUntil: 'domcontentloaded' });
+    await assertAuthenticated(page);
+    if (groupPostKey(page.url()) !== key) return [];
+    await page.waitForFunction(id => Array.from(document.querySelectorAll('[role="article"]')).some(article =>
+      article.getAttribute('data-comment-id') === id ||
+      Array.from(article.querySelectorAll('a[href*="comment_id="]')).some(a =>
+        new URL(a.href).searchParams.get('comment_id') === id)
+    ), notificationId, { timeout: 4500, polling: 150 }).catch(() => {});
+    return this._commentsOnPost(page, postUrl);
+  }
+
+  async _commentsOnPost(page, postUrl) {
+    const key = groupPostKey(postUrl);
+    if (!key || groupPostKey(page.url()) !== key) return [];
+    const rows = await page.evaluate(() => {
       const allArticles = Array.from(document.querySelectorAll('[role="article"]'));
       const topLevelByAria = allArticles.filter((el) =>
         /^(bình luận dưới tên|bình luận của|comment by)/i.test(el.getAttribute('aria-label') || '')
@@ -1005,70 +1105,103 @@ export class FacebookAdapter {
           ? topLevelByAria
           : allArticles
               .filter((el) => !el.querySelector('[data-testid="comment-box-main"]'))
-              .filter((el) => !/^(phản hồi của|phản hồi dưới tên|trả lời của|reply by)/i.test(el.getAttribute('aria-label') || ''))
+              .filter((el) => !/^(phản hồi|trả lời|reply)\s/i.test((el.getAttribute('aria-label') || '').trim()))
               .filter((el) => !el.querySelector('[role="article"]'));
 
-      const seenIds = new Set();
+      const articleLinks = el => Array.from(el.querySelectorAll('a[href]'))
+        .filter(a => a.closest('[role="article"]') === el);
+      function readAuthor(el, links = articleLinks(el)) {
+        const label = (el.getAttribute('aria-label') || '').trim();
+        const match = label.match(/^(?:bình luận dưới tên|bình luận của|phản hồi bình luận của .+? dưới tên|phản hồi dưới tên|phản hồi của|trả lời của|comment by|reply by)\s+(.+?)(?:\s+(?:vào|cách đây|at|on)\s+.*)?$/i);
+        const name = match?.[1].trim() || '';
+        // The first link may be a presence indicator on the avatar. A later
+        // bold link may be a mention in the body, not the comment author.
+        const profiles = links.filter(a => !/[?&](?:reply_)?comment_id=/.test(a.href) &&
+          !a.closest('[data-comment-text], [role="textbox"]'));
+        const clean = text => (text || '').split(/\r?\n/).map(s => s.trim())
+          .find(s => s && !/^(?:chỉ báo trạng thái online|đang hoạt động|online status indicator|active now)$/i.test(s)) || '';
+        const textOf = a => clean(a.innerText) || clean(a.getAttribute('aria-label'));
+        const profile = name
+          ? profiles.find(a => textOf(a) === name) || profiles.find(a => !textOf(a))
+          : profiles.find(a => a.matches('h3 a, [data-ad-rendering-role="profile_name"] a') && textOf(a)) ||
+            profiles.find(a => textOf(a)) || profiles[0];
+        return { authorName: name || (profile && textOf(profile)) || '', authorUrl: profile?.href || '' };
+      }
+
       const results = [];
       for (const el of commentEls) {
-        let cid = el.getAttribute('data-comment-id') || '';
-        if (!cid) {
-          const cidLink = el.querySelector('a[href*="comment_id="]');
-          if (cidLink) {
-            try {
-              const u = new URL(cidLink.getAttribute('href'), location.href);
-              cid = u.searchParams.get('comment_id') || '';
-            } catch {
-              // ignore
-            }
-          }
-        }
-        if (cid && seenIds.has(cid)) continue;
-        if (cid) seenIds.add(cid);
-
-        const links = Array.from(el.querySelectorAll('a[href]'));
-        const authorLink = links.find((a) => {
-          const h = a.getAttribute('href') || '';
-          const t = (a.innerText || '').trim();
-          return t && !h.includes('comment_id=');
-        });
-        const authorName = (authorLink?.innerText || '').trim();
-        const rawHref = authorLink?.getAttribute('href') || '';
-        let authorUrl = rawHref;
-        try {
-          if (rawHref) authorUrl = new URL(rawHref, location.href).toString();
-        } catch {
-          // keep rawHref
-        }
+        if (el.closest('[aria-hidden="true"], [inert]') || !el.getClientRects().length) continue;
+        // Exclude nested replies and other cards in the same feed or dialog.
+        const links = articleLinks(el);
+        if (links.some(a => /[?&]reply_comment_id=/.test(a.href))) continue;
+        const commentLinks = links.filter(a => /[?&]comment_id=/.test(a.href)).map(a => a.href);
+        const parent = el.parentElement?.closest('[role="article"]');
+        const parentLinks = parent ? articleLinks(parent) : [];
+        const postLinks = parentLinks.filter(a => /\/(?:posts|permalink)\/|[?&](?:post_id|multi_permalinks)=/.test(a.href))
+          .map(a => a.href);
+        // Only use the enclosing post's header if its permalink is verified below.
+        const header = postLinks.length && parentLinks.find(a =>
+          a.matches('h2 a, h3 a, [data-ad-rendering-role="profile_name"] a') &&
+          /\/(?:user\/\d+|profile\.php\?id=\d+)/i.test(a.href) && a.innerText.trim());
+        const postAuthor = header ? { authorName: header.innerText.trim(), authorUrl: header.href } : undefined;
+        const { authorName, authorUrl } = readAuthor(el, links);
 
         let text = '';
-        const explicitText = el.querySelector('[data-comment-text]');
+        const explicitText = Array.from(el.querySelectorAll('[data-comment-text]'))
+          .find(n => n.closest('[role="article"]') === el);
         if (explicitText) {
           text = (explicitText.innerText || '').trim();
         } else {
           const dirNodes = Array.from(el.querySelectorAll('[dir="auto"]'))
+            .filter(n => n.closest('[role="article"]') === el)
             .map((n) => (n.innerText || '').trim())
             .filter((t) => t && t !== authorName);
           text = dirNodes.join(' ').trim();
         }
 
-        const nestedCount = el.querySelectorAll('[role="article"]').length;
+        const replyAuthors = Array.from(el.querySelectorAll('[role="article"]'), reply => readAuthor(reply));
         if (authorName || text) {
+          // Facebook can render the same comment in the feed behind an open post.
+          // Prefer a reachable copy before deduplicating by the exact comment ID.
+          const rect = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          const foreground = hit && el.contains(hit) ? 2 : 0;
           results.push({
-            commentId: cid,
+            priority: foreground + Number(Boolean(el.closest('[role="dialog"], [aria-modal="true"]'))),
+            articleIndex: allArticles.indexOf(el),
+            commentLinks,
+            postLinks,
+            commentId: el.getAttribute('data-comment-id') || '',
+            postAuthor,
             authorName,
             authorUrl,
             text,
-            alreadyRepliedInDom: nestedCount > 0,
+            replyAuthors,
           });
         }
       }
       return results;
     });
+    const byId = new Map();
+    for (const { commentLinks, postLinks, ...row } of rows) {
+      if (!commentLinks.length && !postLinks.length) continue;
+      if ([...commentLinks, ...postLinks].some(link => groupPostKey(link) !== key)) continue;
+      const ids = commentLinks.flatMap(link => new URL(link).searchParams.getAll('comment_id'));
+      const cid = row.commentId || ids[0];
+      if (!cid || ids.some(id => id !== cid)) continue;
+      if (!byId.has(cid) || row.priority > byId.get(cid).priority) {
+        byId.set(cid, { ...row, commentId: cid });
+      }
+    }
+    return Array.from(byId.values(), ({ priority, ...comment }) => comment);
   }
 
-  async replyToComment(page, postUrl, targetComment, replyText, { fast = false, alreadyOnPage = false, imagePaths = [] } = {}) {
-    if (!alreadyOnPage && !page.url().includes(postUrl)) {
+  async replyToComment(page, postUrl, targetComment, replyText, {
+    fast = false, alreadyOnPage = false, imagePaths = [], canReply = () => true, onBlocked = () => {},
+  } = {}) {
+    const key = groupPostKey(postUrl);
+    if (!key || !targetComment.commentId || !canReply(targetComment)) return false;
+    if (!alreadyOnPage && groupPostKey(page.url()) !== key) {
       await page.goto(postUrl, { waitUntil: 'domcontentloaded' });
       if (isLocalFixture(page)) {
         await page.waitForTimeout(250);
@@ -1083,75 +1216,85 @@ export class FacebookAdapter {
     }
     await assertAuthenticated(page);
 
-    const articles = page.locator(FB_SELECTORS.commentArticle);
-    const count = await articles.count();
-    for (let i = 0; i < count; i++) {
-      const art = articles.nth(i);
-      if (!(await art.isVisible({ timeout: 300 }).catch(() => false))) continue;
-      const aria = (await art.getAttribute('aria-label').catch(() => '')) || '';
-      if (/^(phản hồi của|phản hồi dưới tên|trả lời của|reply by)/i.test(aria)) continue;
-      const hasInnerCommentAria = await art
-        .locator('[role="article"][aria-label*="Bình luận"], [role="article"][aria-label*="Comment by"]')
-        .count()
-        .catch(() => 0);
-      if (hasInnerCommentAria > 0) continue;
-
-      const cidAttr = (await art.getAttribute('data-comment-id').catch(() => '')) || '';
-      const hasCidLink = targetComment.commentId
-        ? (await art.locator(`a[href*="comment_id=${targetComment.commentId}"]`).count().catch(() => 0)) > 0
-        : false;
-      const fullText = normalizeText(await art.innerText().catch(() => ''));
-      const matched =
-        (targetComment.commentId && (cidAttr === targetComment.commentId || hasCidLink)) ||
-        (fullText.includes(normalizeText(targetComment.authorName)) &&
-          fullText.includes(normalizeText(targetComment.text).slice(0, 24)));
-
-      if (!matched) continue;
-
-      const replyBtn = await firstVisible(art, FB_SELECTORS.replyButton, 1000);
-      if (!replyBtn) continue;
-      await replyBtn.click();
-      await page.waitForTimeout(fast ? 150 : 400);
-
-      // Check focused textbox FIRST (Facebook focuses the newly opened reply box immediately)
-      let box = page.locator('[role="textbox"][contenteditable="true"]:focus').first();
-      if (!(await box.isVisible({ timeout: 250 }).catch(() => false))) {
-        box = art.locator('[role="textbox"][contenteditable="true"]').first();
-      }
-      if (!(await box.isVisible({ timeout: 250 }).catch(() => false))) {
-        box = art.locator('..').locator('[role="textbox"][contenteditable="true"]').first();
-      }
-      if (!(await box.isVisible({ timeout: 300 }).catch(() => false))) {
-        box = page
-          .locator(
-            '[role="textbox"][aria-label*="Trả lời"], [role="textbox"][aria-label*="Phản hồi"], [role="textbox"][aria-label*="Reply"]'
-          )
-          .last();
-      }
-
-      await box.waitFor({ state: 'visible', timeout: 2500 });
-      await humanPause(page, 800, 1800);
-      if (imagePaths.length > 0) {
-        await this._attachCommentImage(page, box, imagePaths[0]);
-      }
-      if (String(replyText || '').trim()) {
-        await humanType(page, box, replyText);
-      } else {
-        await box.click();
-      }
-      await humanPause(page, 450, 1000);
-
-      const sendBtn = art.locator('button:has-text("Gửi"), button:has-text("Send"), [aria-label="Gửi"]').first();
-      if (await sendBtn.isVisible({ timeout: 200 }).catch(() => false)) {
-        await sendBtn.click();
-      } else {
-        await box.press('Enter');
-      }
-      await page.waitForTimeout(isLocalFixture(page) ? 200 : 800);
-      await humanPause(page, 1200, 2400);
-      return true;
+    // Match exact comment IDs only. A name/text match can belong to a different post.
+    const findTarget = async () => (await this._commentsOnPost(page, postUrl))
+      .find(c => c.commentId === targetComment.commentId);
+    const blocked = (reason = 'Chưa bấm được nút Trả lời') => {
+      if (canReply()) onBlocked(reason);
+      return false;
+    };
+    const target = await findTarget();
+    if (!target) return blocked('Không còn thấy đúng bình luận');
+    const art = page.locator(FB_SELECTORS.commentArticle).nth(target.articleIndex);
+    const replyBtn = await firstVisible(art, FB_SELECTORS.replyButton, 1000);
+    if (!replyBtn) return blocked();
+    if (!canReply(target)) return false;
+    // Pin the button while the page scrolls. Never force a click through another
+    // post or dialog, and never let Playwright retry on a different article.
+    let button, scope;
+    try {
+      button = await replyBtn.elementHandle({ timeout: 500 });
+      await button.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
+      await button.click({ trial: true, timeout: 1500 });
+      const current = await findTarget();
+      if (current?.articleIndex !== target.articleIndex) return blocked('Bình luận đã đổi vị trí');
+      scope = await button.evaluateHandle(el => ({
+        article: el.closest('[role="article"]'),
+        before: Array.from(document.querySelectorAll('[role="textbox"][contenteditable="true"]'))
+          .filter(box => box.getClientRects().length && getComputedStyle(box).visibility === 'visible'),
+      }));
+      const scoped = await scope.evaluate(({ article }, index) =>
+        article?.isConnected && article === document.querySelectorAll('[role="article"]')[index], target.articleIndex);
+      if (!scoped) return blocked('Nút Trả lời không còn thuộc đúng bình luận');
+      if (!canReply(current)) return false;
+      await button.click({ timeout: 800 });
+    } catch (err) {
+      if (err.name !== 'TimeoutError' && !/not attached to the DOM/i.test(err.message)) throw err;
+      return blocked();
+    } finally {
+      await button?.dispose();
     }
-    return false;
+    const state = await page.waitForFunction(locateReplyEditor, scope, { timeout: 3500, polling: 100 })
+      .catch(err => {
+        if (err.name !== 'TimeoutError') throw err;
+        return null;
+      });
+    if (!state) return blocked('Chưa xác định được ô trả lời của bình luận');
+    const { index } = await state.jsonValue();
+    await state.dispose();
+    const box = page.locator('[role="textbox"][contenteditable="true"]').nth(index);
+    const editor = await box.elementHandle({ timeout: 500 }).catch(() => null);
+    if (!editor) return blocked('Ô trả lời đã thay đổi');
+    const stillValid = async () => {
+      const current = await findTarget();
+      if (current?.articleIndex !== target.articleIndex || !canReply(current)) return false;
+      const sameArticle = await scope.evaluate(({ article }, i) =>
+        article === document.querySelectorAll('[role="article"]')[i], current.articleIndex);
+      return sameArticle && (await page.evaluate(locateReplyEditor, scope))?.index === index &&
+        await editor.evaluate((node, i) => node.isConnected &&
+          node === document.querySelectorAll('[role="textbox"][contenteditable="true"]')[i], index);
+    };
+
+    await humanPause(page, 800, 1800);
+    if (!(await stillValid())) return blocked('Không xác nhận được ô trả lời trước khi nhập');
+    if (imagePaths.length > 0) await this._attachCommentImage(page, box, imagePaths[0]);
+    if (String(replyText || '').trim()) {
+      await humanType(page, editor, replyText);
+    } else {
+      await editor.click();
+    }
+    await humanPause(page, 450, 1000);
+
+    const form = box.locator('xpath=ancestor::form[1]');
+    const sendRoot = (await form.count()) ? form : art;
+    const sendBtn = sendRoot.locator('button:has-text("Gửi"), button:has-text("Send"), [aria-label="Gửi"]').first();
+    const useButton = await sendBtn.isVisible({ timeout: 200 }).catch(() => false);
+    if (!(await stillValid())) return blocked('Ô trả lời thay đổi trước khi gửi');
+    if (useButton) await sendBtn.click();
+    else await editor.press('Enter');
+    await page.waitForTimeout(isLocalFixture(page) ? 200 : 800);
+    await humanPause(page, 1200, 2400);
+    return true;
   }
 
   async isPrivateOrUnavailableGroupPost(page) {

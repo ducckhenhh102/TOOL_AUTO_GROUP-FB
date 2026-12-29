@@ -267,9 +267,7 @@ test('RealtimeWatcher automatically promotes PENDING_APPROVAL post to TRACKED wh
     assert.ok(updated.approvedAt > 0);
 
     const autoAdded = posts.find((p) => p.groupId === grp2.id);
-    assert.ok(autoAdded, 'Approved post in enabled group without pending row should be added to table');
-    assert.equal(autoAdded.status, 'TRACKED');
-    assert.equal(autoAdded.postUrl, 'https://www.facebook.com/groups/nhomthucong/posts/88990011');
+    assert.equal(autoAdded, undefined, 'Unsolicited approvals cannot add a new reply target');
   } finally {
     await watcher.stop();
     await bm.closeAll();

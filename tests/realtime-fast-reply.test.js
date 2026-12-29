@@ -141,7 +141,7 @@ test('replyToComment with alreadyOnPage=true does NOT reload the page even if Fa
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (url.pathname === '/notif-entry') {
+    if (url.pathname === '/groups/123/') {
       res.writeHead(302, { Location: '/groups/123/posts/456/?comment_id=789' });
       res.end();
       return;
@@ -195,7 +195,7 @@ test('replyToComment with alreadyOnPage=true does NOT reload the page even if Fa
         return origGoto(...args);
       };
 
-      const notifUrl = `${base}/notif-entry?post_id=456&comment_id=789&ref=notif`;
+      const notifUrl = `${base}/groups/123/?post_id=456&comment_id=789&ref=notif`;
       const comments = await adapter.extractPostComments(page, notifUrl, { fast: true });
       assert.equal(comments.length, 1);
       assert.equal(gotoCount, 1);

@@ -1,5 +1,5 @@
-import { isWithinActiveHours } from '../core/normalize.js';
-import { cleanApprovedPostUrl, isOwnPostCommentNotification, isPostApprovalNotification } from '../core/rules.js';
+import { groupPostKey, isWithinActiveHours } from '../core/normalize.js';
+import { isOwnPostCommentNotification, isPostApprovalNotification } from '../core/rules.js';
 import { CheckpointError, ProfileLockedError, ProxyError } from '../browser/browser-manager.js';
 import { assertAuthenticated } from '../browser/facebook-adapter.js';
 
@@ -39,8 +39,8 @@ export class RealtimeWatcher {
     this._syncing = false;
     this._stopped = false;
     this._runGen = 0;
-    this._seenToastKeys = new Set();
-    this._seenApprovalKeys = new Set();
+    this._seenToastKeys = new Map();
+    this._seenApprovalKeys = new Map();
     this._lastBellCount = new Map();
     this._lastTitleCount = new Map();
     this._lastPeriodicBellAt = new Map();
@@ -53,34 +53,44 @@ export class RealtimeWatcher {
   _dispatchRealtimeNotif(accountId, notif) {
     if (!isOwnPostCommentNotification(notif?.href, notif?.text)) return false;
     const cid = extractCommentIdFromUrl(notif.href);
-    const key = cid || notif.href;
-    if (this._seenToastKeys.has(key) || (cid && this.store.hasReplied(cid))) return false;
-    this._seenToastKeys.add(key);
+    const postKey = groupPostKey(notif.href);
+    if (!postKey) return false;
+    const key = `${accountId}::${postKey}::${cid || notif.href}`;
+    if (this._seenToastKeys.get(key) > this.now() || (cid && this.store.hasReplied(cid))) return false;
+    this._seenToastKeys.set(key, Infinity);
     if (this._seenToastKeys.size > 500) {
-      const first = this._seenToastKeys.values().next().value;
+      const first = this._seenToastKeys.keys().next().value;
       this._seenToastKeys.delete(first);
     }
     if (typeof this.workflows.handleRealtimeCommentNotification === 'function') {
-      this.workflows.handleRealtimeCommentNotification(accountId, notif).catch(() => {});
+      this.workflows.handleRealtimeCommentNotification(accountId, notif).then(result => {
+        // Retry a missing comment or blocked editor, never an uncertain send.
+        if (result?.retryable && this._seenToastKeys.has(key)) this._seenToastKeys.set(key, this.now() + 60_000);
+      }).catch(() => {});
     }
     return true;
   }
 
-  _dispatchApprovalNotif(accountId, notif) {
+  async _dispatchApprovalNotif(accountId, notif) {
     if (!isPostApprovalNotification(notif?.href, notif?.text)) return false;
-    const cleanUrl = cleanApprovedPostUrl(notif.href) || notif.href;
+    const cleanUrl = groupPostKey(notif.href);
+    if (!cleanUrl) return false;
     const key = `${accountId}::${cleanUrl}`;
-    if (this._seenApprovalKeys.has(key)) return false;
-    this._seenApprovalKeys.add(key);
+    if (this._seenApprovalKeys.get(key) > this.now()) return false;
+    this._seenApprovalKeys.set(key, Infinity);
     if (this._seenApprovalKeys.size > 500) {
-      const first = this._seenApprovalKeys.values().next().value;
+      const first = this._seenApprovalKeys.keys().next().value;
       this._seenApprovalKeys.delete(first);
     }
-    if (typeof this.workflows.handlePostApprovalNotification === 'function') {
-      const res = this.workflows.handlePostApprovalNotification(accountId, { ...notif, href: cleanUrl });
+    let resolved = false;
+    try {
+      const res = await this.workflows.handlePostApprovalNotification?.(accountId, { ...notif, href: cleanUrl });
+      resolved = res?.promoted || res?.alreadyTracked;
       return Boolean(res?.promoted);
+    } finally {
+      // A slow or incomplete page is not a successful approval. Allow a later scan to retry.
+      if (!resolved) this._seenApprovalKeys.set(key, this.now() + 60_000);
     }
-    return false;
   }
 
   _attachNetworkListener(accountId, page) {
@@ -100,7 +110,7 @@ export class RealtimeWatcher {
         if (!matches) return;
         for (const href of matches) {
           if (isPostApprovalNotification(href, '')) {
-            this._dispatchApprovalNotif(accountId, { href, text: '' });
+            this._dispatchApprovalNotif(accountId, { href, text: '' }).catch(() => {});
           } else if (isOwnPostCommentNotification(href, '')) {
             const dispatched = this._dispatchRealtimeNotif(accountId, { href, text: '' });
             if (dispatched && this._wsTriggerTimers.has(accountId)) {
@@ -127,7 +137,7 @@ export class RealtimeWatcher {
             .match(/https:\/\/(?:www\.|m\.)?facebook\.com\/groups\/[^"\\'\s]+(?:notif_t=group_comment|comment_id=\d+|notif_t=[^"\\'\s&]*post_approved)[^"\\'\s]*/);
           if (directMatch) {
             if (isPostApprovalNotification(directMatch[0], '')) {
-              this._dispatchApprovalNotif(accountId, { href: directMatch[0], text: '' });
+              this._dispatchApprovalNotif(accountId, { href: directMatch[0], text: '' }).catch(() => {});
               return;
             }
             if (isOwnPostCommentNotification(directMatch[0], '')) {
@@ -171,7 +181,7 @@ export class RealtimeWatcher {
       });
       let dispatched = 0;
       for (const item of items) {
-        if (this._dispatchApprovalNotif(accountId, item)) dispatched += 1;
+        if (await this._dispatchApprovalNotif(accountId, item)) dispatched += 1;
         else if (this._dispatchRealtimeNotif(accountId, item)) dispatched += 1;
       }
       return dispatched;
@@ -232,7 +242,7 @@ export class RealtimeWatcher {
       await page.keyboard.press('Escape').catch(() => {});
       let dispatched = 0;
       for (const item of items) {
-        if (this._dispatchApprovalNotif(accountId, item)) dispatched += 1;
+        if (await this._dispatchApprovalNotif(accountId, item)) dispatched += 1;
         else if (this._dispatchRealtimeNotif(accountId, item)) dispatched += 1;
       }
       return dispatched;
@@ -521,7 +531,7 @@ export class RealtimeWatcher {
     // Handle Signal 1: instant toast hits (approvals & comments)
     let handledToast = false;
     for (const toast of signals.toasts) {
-      if (this._dispatchApprovalNotif(accountId, toast)) {
+      if (await this._dispatchApprovalNotif(accountId, toast)) {
         handledToast = true;
       } else if (this._dispatchRealtimeNotif(accountId, toast)) {
         handledToast = true;
