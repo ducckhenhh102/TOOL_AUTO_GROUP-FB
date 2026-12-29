@@ -12,7 +12,7 @@
 </head>
 <body>
   <div class="layout">
-    <!-- Clean Sidebar Navigation -->
+    <!-- Midnight Pro Sidebar Navigation -->
     <aside class="sidebar">
       <div class="sidebar-top">
         <div class="brand">
@@ -22,7 +22,10 @@
             </svg>
           </div>
           <div class="brand-meta">
-            <div class="brand-title">FB Group Auto</div>
+            <div class="brand-title-row">
+              <span class="brand-title">FB Group Auto</span>
+              <span class="brand-badge">PRO</span>
+            </div>
             <div class="brand-sub">Tự động hóa nhóm FB</div>
           </div>
         </div>
@@ -83,11 +86,32 @@
         </button>
       </nav>
 
+      <div class="sidebar-pulse" aria-label="Thống kê nhanh hôm nay">
+        <div class="sidebar-pulse-head">
+          <span>Hôm nay</span>
+          <span class="pulse-acc-meta" id="sb-active-accounts">0 nick sẵn sàng</span>
+        </div>
+        <div class="sidebar-pulse-grid">
+          <div class="pulse-item">
+            <strong class="pulse-val is-blue" id="sb-stat-posts">0</strong>
+            <span class="pulse-lbl">Đăng bài</span>
+          </div>
+          <div class="pulse-item">
+            <strong class="pulse-val is-green" id="sb-stat-replies">0</strong>
+            <span class="pulse-lbl">Trả lời</span>
+          </div>
+          <div class="pulse-item">
+            <strong class="pulse-val is-violet" id="sb-stat-engages">0</strong>
+            <span class="pulse-lbl">Kéo/Chéo</span>
+          </div>
+        </div>
+      </div>
+
       <div class="sidebar-footer">
-        <div class="sys-pill-mini" id="sidebar-sys-status">
+        <button type="button" class="sys-pill-mini" id="sidebar-sys-status" title="Bấm để tạm dừng hoặc tiếp tục chạy">
           <span class="dot dot-ok"></span>
           <span>Đang chạy tự động</span>
-        </div>
+        </button>
         <div class="sse-footer" id="sse-status">Đang kết nối...</div>
       </div>
     </aside>
@@ -339,6 +363,7 @@
             <header class="page-head">
               <div>
                 <h1>Bài đã đăng</h1>
+                <p class="muted">Mỗi nick chỉ tự trả lời trên bài đang theo dõi của chính nick đó. Với bài đăng ngoài tool, hãy chọn đúng nick và thêm link bài viết.</p>
               </div>
               <div class="actions-row">
                 <button type="button" class="btn btn-primary" id="btn-posts-cross-now">🤝 Cmt chéo bài đang lọc</button>

@@ -346,6 +346,10 @@ document.getElementById('nav-tabs').addEventListener('click', (e) => {
   window.switchTab(btn.dataset.tab);
 });
 
+document.getElementById('sidebar-sys-status')?.addEventListener('click', () => {
+  document.getElementById('btn-master-pause')?.click();
+});
+
 function parseUiSlot(raw) {
   const text = String(raw || '').trim();
   const r = text.match(/^(\d{2}):(\d{2})\s*(?:-|–|—|→)\s*(\d{2}):(\d{2})$/);
@@ -477,6 +481,26 @@ function renderAll() {
   document.getElementById('nav-count-posts').textContent = state.posts.filter((p) => p.status === 'TRACKED').length;
   const cmtNavEl = document.getElementById('nav-count-comments');
   if (cmtNavEl) cmtNavEl.textContent = (state.commentLogs || []).length;
+
+  // Sidebar live telemetry pulse
+  const sbTotals = (state.accounts || []).reduce(
+    (acc, a) => {
+      acc.posts += a.todayStats?.posts || 0;
+      acc.replies += a.todayStats?.replies || 0;
+      acc.engages += (a.todayStats?.bumps || 0) + (a.todayStats?.crossComments || 0);
+      if (a.enabled !== false && a.status === 'READY') acc.ready += 1;
+      return acc;
+    },
+    { posts: 0, replies: 0, engages: 0, ready: 0 }
+  );
+  const sbPostsEl = document.getElementById('sb-stat-posts');
+  const sbRepliesEl = document.getElementById('sb-stat-replies');
+  const sbEngagesEl = document.getElementById('sb-stat-engages');
+  const sbAccMetaEl = document.getElementById('sb-active-accounts');
+  if (sbPostsEl) sbPostsEl.textContent = sbTotals.posts;
+  if (sbRepliesEl) sbRepliesEl.textContent = sbTotals.replies;
+  if (sbEngagesEl) sbEngagesEl.textContent = sbTotals.engages;
+  if (sbAccMetaEl) sbAccMetaEl.textContent = `${sbTotals.ready}/${state.accounts.length} nick sẵn sàng`;
 
   renderOverview();
   renderAccounts();
