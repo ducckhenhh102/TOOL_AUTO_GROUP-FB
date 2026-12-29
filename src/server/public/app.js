@@ -335,15 +335,49 @@ async function api(url, method = 'GET', body) {
   return data;
 }
 
+function openMobileDrawer() {
+  const sb = document.getElementById('app-sidebar');
+  const bd = document.getElementById('mobile-drawer-backdrop');
+  if (sb) sb.classList.add('is-open');
+  if (bd) bd.classList.remove('hidden');
+  document.body.classList.add('drawer-open');
+}
+
+function closeMobileDrawer() {
+  const sb = document.getElementById('app-sidebar');
+  const bd = document.getElementById('mobile-drawer-backdrop');
+  if (sb) sb.classList.remove('is-open');
+  if (bd) bd.classList.add('hidden');
+  document.body.classList.remove('drawer-open');
+}
+
 window.switchTab = (tabName) => {
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
+  document.querySelectorAll('#mobile-bottom-nav .mbn-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
   document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabName}`));
+  closeMobileDrawer();
+  if (window.innerWidth <= 860) {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
 };
 
 document.getElementById('nav-tabs').addEventListener('click', (e) => {
   const btn = e.target.closest('.nav-btn');
   if (!btn) return;
   window.switchTab(btn.dataset.tab);
+});
+
+document.getElementById('mobile-bottom-nav')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('.mbn-btn');
+  if (!btn) return;
+  window.switchTab(btn.dataset.tab);
+});
+
+document.getElementById('btn-mobile-menu')?.addEventListener('click', openMobileDrawer);
+document.getElementById('btn-mobile-drawer-close')?.addEventListener('click', closeMobileDrawer);
+document.getElementById('mobile-drawer-backdrop')?.addEventListener('click', closeMobileDrawer);
+document.getElementById('mobile-pause-btn')?.addEventListener('click', () => {
+  document.getElementById('btn-master-pause')?.click();
 });
 
 document.getElementById('sidebar-sys-status')?.addEventListener('click', () => {
@@ -473,6 +507,17 @@ function updateTopbarStatus() {
     sysPill.innerHTML = paused
       ? '<span class="dot dot-paused"></span><span>Đang tạm dừng</span>'
       : '<span class="dot dot-ok"></span><span>Đang chạy tự động</span>';
+  }
+  const mobStateText = document.getElementById('mobile-status-text');
+  const mobPauseBtn = document.getElementById('mobile-pause-btn');
+  if (mobStateText) {
+    mobStateText.innerHTML = paused
+      ? '<span class="dot dot-paused" id="mobile-status-dot"></span>Đang tạm dừng'
+      : '<span class="dot dot-ok" id="mobile-status-dot"></span>Đang chạy tự động';
+  }
+  if (mobPauseBtn) {
+    mobPauseBtn.textContent = paused ? '▶ Chạy' : '⏸ Dừng';
+    mobPauseBtn.classList.toggle('is-paused', paused);
   }
 }
 
@@ -1149,21 +1194,21 @@ function renderGroups() {
       const postedToday =
         Boolean(g.lastPostedAt) && new Date(g.lastPostedAt).toDateString() === new Date().toDateString();
       return `
-    <tr>
-      <td>
+    <tr class="mcard-row">
+      <td class="mcard-check" data-label="Chọn">
         <input type="checkbox" class="tbl-checkbox" ${isChecked ? 'checked' : ''} data-id="${esc(g.id)}" onchange="toggleSelectGroupRow(this.dataset.id, this.checked)" aria-label="Chọn nhóm ${esc(g.name || g.url)}" />
       </td>
-      <td>
+      <td class="mcard-head" data-label="Nhóm">
         <a class="group-name-link" href="${safeHref(g.url)}" target="_blank" rel="noopener noreferrer" title="${esc(g.url)}">${esc(g.name || g.url)}</a>
         ${isDup ? '<div><span class="badge-shared">🤝 Nhóm chung (hỗ trợ cmt chéo)</span></div>' : ''}
         ${!g.enabled && g.disabledReason ? `<div><span class="badge-dup">🔒 Tự tắt: ${esc(g.disabledReason)}</span></div>` : ''}
       </td>
-      <td><span class="acc-pill">${esc(accMap.get(g.accountId) || 'Chưa gán')}</span></td>
-      <td style="font-variant-numeric:tabular-nums;">
+      <td data-label="Nick"><span class="acc-pill">${esc(accMap.get(g.accountId) || 'Chưa gán')}</span></td>
+      <td data-label="Đăng gần nhất" style="font-variant-numeric:tabular-nums;">
         ${fmtTime(g.lastPostedAt)}
         ${postedToday ? '<div><span class="approved-tag">✓ Đã đăng hôm nay</span></div>' : ''}
       </td>
-      <td>
+      <td data-label="Trạng thái">
         <div class="switch-cell">
           <label class="switch switch-sm" title="${g.enabled ? 'Tắt nhóm này' : 'Bật nhóm này'}">
             <input type="checkbox" ${g.enabled ? 'checked' : ''} data-id="${esc(g.id)}" onchange="toggleGroup(this.dataset.id, this.checked)" />
@@ -1172,7 +1217,7 @@ function renderGroups() {
           <span class="muted" style="font-weight:600; color:${g.enabled ? '#065f46' : 'var(--muted)'};">${g.enabled ? 'Bật' : 'Tắt'}</span>
         </div>
       </td>
-      <td>
+      <td class="mcard-action" data-label="Thao tác">
         <button class="btn btn-soft-danger btn-sm" data-id="${esc(g.id)}" onclick="deleteGroup(this.dataset.id)">Xóa</button>
       </td>
     </tr>`;
@@ -1280,7 +1325,7 @@ function formatPostDateTimeHtml(ts) {
   const day = String(d.getDate()).padStart(2, '0');
   const mon = String(d.getMonth() + 1).padStart(2, '0');
   const yr = d.getFullYear();
-  return `<div class="post-time-clock">${hh}:${mm}</div><div class="post-time-date">${day}/${mon}/${yr}</div>`;
+  return `<div class="post-time-wrap"><div class="post-time-clock">${hh}:${mm}</div><div class="post-time-date">${day}/${mon}/${yr}</div></div>`;
 }
 
 function matchesPostDateFilter(createdAt) {
@@ -1354,8 +1399,8 @@ function renderPosts() {
       const [label, cls] = POST_STATUS_LABELS[p.status] || ['Không rõ', 'badge-muted'];
       const accName = accMap.get(p.accountId) || 'Không rõ';
       return `
-      <tr>
-        <td>
+      <tr class="mcard-row">
+        <td class="mcard-head" data-label="Bài viết">
           <strong>${esc(p.groupName || 'Nhóm Facebook')}</strong>
           <div class="muted">${esc(p.contentSnippet || '')}</div>
           <div class="post-links-row">
@@ -1368,12 +1413,12 @@ function renderPosts() {
             ${p.approvedAt ? `<span class="approved-tag" title="Quản trị viên đã duyệt lúc ${esc(fmtTime(p.approvedAt))}">✓ QTV đã duyệt • ${esc(new Date(p.approvedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }))}</span>` : ''}
           </div>
         </td>
-        <td><span class="acc-pill">${esc(accName)}</span></td>
-        <td class="post-time-cell" title="${esc(fmtTime(p.createdAt))}">${formatPostDateTimeHtml(p.createdAt)}</td>
-        <td><span class="badge ${cls}">${label}</span></td>
-        <td><span class="metric-pill">${p.replyCount || 0}</span></td>
-        <td><span class="metric-pill">${p.bumpCount || 0} / ${state.settings.maxBumpsPerPost || 1}</span></td>
-        <td><span class="metric-pill">${p.crossCommentCount || 0} / ${state.settings.crossCommentMaxPerPost || 2}</span></td>
+        <td data-label="Nick"><span class="acc-pill">${esc(accName)}</span></td>
+        <td data-label="Ngày giờ đăng" class="post-time-cell" title="${esc(fmtTime(p.createdAt))}">${formatPostDateTimeHtml(p.createdAt)}</td>
+        <td data-label="Trạng thái"><span class="badge ${cls}">${label}</span></td>
+        <td data-label="Trả lời"><span class="metric-pill">${p.replyCount || 0}</span></td>
+        <td data-label="Kéo bài"><span class="metric-pill">${p.bumpCount || 0} / ${state.settings.maxBumpsPerPost || 1}</span></td>
+        <td data-label="Cmt chéo"><span class="metric-pill">${p.crossCommentCount || 0} / ${state.settings.crossCommentMaxPerPost || 2}</span></td>
       </tr>`;
     })
     .join('');
@@ -1465,8 +1510,8 @@ function renderComments() {
             ? `<div class="muted" style="margin-top:3px;">→ rep ${esc(c.targetAuthor)}</div>`
             : '';
       return `
-      <tr>
-        <td>
+      <tr class="mcard-row">
+        <td class="mcard-head" data-label="Nhóm & Bài viết">
           <strong>${esc(c.groupName || 'Nhóm Facebook')}</strong>
           <div class="post-links-row">
             ${
@@ -1477,16 +1522,18 @@ function renderComments() {
             }
           </div>
         </td>
-        <td><span class="badge ${typeCls}">${typeLabel}</span></td>
-        <td>
-          <span class="acc-pill">${esc(accName)}</span>
-          ${subTarget}
+        <td data-label="Loại"><span class="badge ${typeCls}">${typeLabel}</span></td>
+        <td data-label="Nick thực hiện">
+          <div>
+            <span class="acc-pill">${esc(accName)}</span>
+            ${subTarget}
+          </div>
         </td>
-        <td style="max-width:300px; word-break:break-word;">
+        <td data-label="Nội dung đã cmt" class="mcard-content" style="max-width:300px; word-break:break-word;">
           <div>${c.commentText ? esc(c.commentText) : '<span class="muted">(Chỉ gửi ảnh)</span>'}</div>
           ${c.hasImage ? '<span class="badge badge-muted" style="margin-top:4px;">📷 Có ảnh</span>' : ''}
         </td>
-        <td class="post-time-cell" title="${esc(fmtTime(c.createdAt))}">${formatPostDateTimeHtml(c.createdAt)}</td>
+        <td data-label="Ngày giờ" class="post-time-cell" title="${esc(fmtTime(c.createdAt))}">${formatPostDateTimeHtml(c.createdAt)}</td>
       </tr>`;
     })
     .join('');
@@ -2483,6 +2530,7 @@ document.getElementById('tpl-modal')?.addEventListener('click', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  closeMobileDrawer();
   if (openAccountMenuId) {
     openAccountMenuId = null;
     if (state) renderAccounts();
