@@ -496,6 +496,13 @@ export class BrowserManager {
 
   async openManualLogin(accountId, onClose) {
     if (this.manualContexts.has(accountId)) {
+      const existing = this.manualContexts.get(accountId);
+      if (existing && !existing.pending && typeof existing.pages === 'function') {
+        const page = existing.pages()[0];
+        if (page && typeof page.bringToFront === 'function') {
+          await page.bringToFront().catch(() => {});
+        }
+      }
       return;
     }
     const pendingToken = { pending: true };

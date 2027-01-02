@@ -696,6 +696,11 @@ function renderOverview() {
                   </div>
                 </div>
                 <div class="actions-row">
+                  ${
+                    a.manualLogin
+                      ? `<button type="button" class="btn btn-fb-open btn-sm" data-id="${esc(a.id)}" onclick="closeAccountFacebook(this.dataset.id)" title="Đang mở trình duyệt Facebook — bấm để đóng">✓ Đang mở FB • Đóng</button>`
+                      : `<button type="button" class="btn btn-fb btn-sm" data-id="${esc(a.id)}" onclick="openAccountFacebook(this.dataset.id)" title="Mở trình duyệt Chrome vào đúng Facebook của nick này">Mở Facebook</button>`
+                  }
                   ${a.enabled === false ? '<span class="badge badge-muted">Đã tắt</span>' : ''}
                   <span class="badge ${cls}">${label}</span>
                 </div>
@@ -892,6 +897,11 @@ function renderAccounts() {
                   ? `<button class="btn btn-primary btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/open')">1. Mở Chrome đăng nhập</button>
                      <button class="btn btn-ok btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'login/finish')">2. Xác nhận đã đăng nhập</button>`
                   : `<button class="btn btn-primary btn-sm" data-id="${esc(a.id)}" onclick="openGroupsForAccount(this.dataset.id)">Quản lý nhóm (${enabledGrpCount}/${accGroups.length}) →</button>
+                     ${
+                       a.manualLogin
+                         ? `<button type="button" class="btn btn-fb-open btn-sm" data-id="${esc(a.id)}" onclick="closeAccountFacebook(this.dataset.id)" title="Đang mở trình duyệt Facebook — bấm để đóng">✓ Đang mở FB • Đóng</button>`
+                         : `<button type="button" class="btn btn-fb btn-sm" data-id="${esc(a.id)}" onclick="openAccountFacebook(this.dataset.id)" title="Mở trình duyệt Chrome vào thẳng Facebook của nick này (đúng phiên đăng nhập & proxy)">Mở Facebook</button>`
+                     }
                      ${a.status === 'NEEDS_ATTENTION' || a.status === 'PAUSED' ? `<button class="btn btn-warn btn-sm" data-id="${esc(a.id)}" onclick="accAction(this.dataset.id, 'resume')">Tiếp tục chạy</button>` : ''}
                      <button class="btn btn-outline btn-sm" data-id="${esc(a.id)}" onclick="checkAccountIpUi(this.dataset.id)" ${isCheckingIp ? 'disabled' : ''}>${isCheckingIp ? 'Đang kiểm tra IP...' : 'Kiểm tra IP'}</button>`
               }
@@ -2254,6 +2264,28 @@ window.toggleAccountEnabled = async (id, enabled) => {
 };
 
 // Actions
+window.openAccountFacebook = async (id) => {
+  const acc = state?.accounts?.find((a) => a.id === id);
+  const label = acc?.name || 'tài khoản';
+  showToast(`Đang mở Facebook cho "${label}"...`);
+  try {
+    const res = await api(`/api/accounts/${encodeURIComponent(id)}/browser/open`, 'POST');
+    if (res.error) showToast(res.error);
+    else showToast(`Đã mở Facebook "${label}" — đóng cửa sổ Chrome khi dùng xong để tool tự chạy tiếp.`);
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+window.closeAccountFacebook = async (id) => {
+  try {
+    await api(`/api/accounts/${encodeURIComponent(id)}/browser/close`, 'POST');
+    showToast('Đã đóng cửa sổ Facebook.');
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
 window.accAction = async (id, action) => {
   try {
     const res = await api(`/api/accounts/${encodeURIComponent(id)}/${action}`, 'POST');

@@ -417,3 +417,36 @@ test('POST /api/accounts/:id/login/open returns 400 on ProxyError and DELETE res
     server.close();
   }
 });
+
+test('POST /api/accounts/:id/browser/open and browser/close open/close per-account Facebook Chrome cleanly', async () => {
+  let manualOpen = false;
+  const { server, base, calls } = await setupTestServer({
+    openManualLogin: async () => {
+      manualOpen = true;
+    },
+  });
+  try {
+    const a1 = await (
+      await fetch(`${base}/api/accounts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Quang Đức' }),
+      })
+    ).json();
+
+    const openRes = await fetch(`${base}/api/accounts/${a1.id}/browser/open`, { method: 'POST' });
+    assert.equal(openRes.status, 200);
+    assert.equal((await openRes.json()).ok, true);
+    assert.equal(manualOpen, true);
+    assert.ok(calls.openManualLogin.includes(a1.id));
+
+    const closeRes = await fetch(`${base}/api/accounts/${a1.id}/browser/close`, { method: 'POST' });
+    assert.equal(closeRes.status, 200);
+    assert.equal((await closeRes.json()).ok, true);
+
+    const missingRes = await fetch(`${base}/api/accounts/acc_missing/browser/open`, { method: 'POST' });
+    assert.equal(missingRes.status, 404);
+  } finally {
+    server.close();
+  }
+});

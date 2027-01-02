@@ -345,6 +345,48 @@ export function createHttpServer({
             account: sanitizeAccountForClient(updated),
           });
         }
+        if (sub === 'browser/open' && method === 'POST') {
+          const acc = store.getAccount(id);
+          if (!acc) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy tài khoản.' });
+          queue.clearAccount(id);
+          try {
+            await browserManager.openManualLogin(id, () => broadcast('state', buildStatePayload()));
+          } catch (err) {
+            if (
+              err instanceof ProxyError ||
+              err?.code === 'PROXY_ERROR' ||
+              err?.code === 'IP_CONFLICT' ||
+              err?.code === 'INVALID_PROXY'
+            ) {
+              return sendJson(res, 400, {
+                ok: false,
+                error: scrubSecrets(err.message, acc),
+                code: err.code,
+              });
+            }
+            throw err;
+          }
+          broadcast('state', buildStatePayload());
+          store.addLog({
+            level: 'info',
+            accountId: id,
+            message: `Đã mở trình duyệt Facebook cho "${acc.name}" (đóng cửa sổ Chrome khi dùng xong để tool tự chạy tiếp).`,
+          });
+          return sendJson(res, 200, { ok: true });
+        }
+        if (sub === 'browser/close' && method === 'POST') {
+          const acc = store.getAccount(id);
+          await browserManager.closeManualLogin(id);
+          broadcast('state', buildStatePayload());
+          if (acc) {
+            store.addLog({
+              level: 'info',
+              accountId: id,
+              message: `Đã đóng trình duyệt Facebook của "${acc.name}" — tool sẵn sàng chạy tiếp.`,
+            });
+          }
+          return sendJson(res, 200, { ok: true });
+        }
         if (sub === 'login/open' && method === 'POST') {
           queue.clearAccount(id);
           try {

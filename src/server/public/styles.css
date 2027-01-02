@@ -3516,6 +3516,42 @@ h1 {
   box-shadow: 0 6px 14px -6px rgba(5, 150, 105, 0.55);
 }
 
+.btn-fb {
+  background: #eff6ff;
+  color: #1877f2;
+  border: 1px solid #bfdbfe;
+  font-weight: 700;
+}
+
+.btn-fb:hover:not(:disabled) {
+  background: #1877f2;
+  color: #ffffff;
+  border-color: #1877f2;
+  box-shadow: 0 6px 14px -6px rgba(24, 119, 242, 0.6);
+  transform: translateY(-1px);
+}
+
+.btn-fb-open {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+  font-weight: 700;
+}
+
+.btn-fb-open:hover:not(:disabled) {
+  background: #fee2e2;
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+
+.account-actions-bar .actions-row {
+  gap: 6px;
+}
+
+.account-actions-bar .btn-sm {
+  padding: 6px 10px;
+}
+
 .pill-tabs {
   background: #e9eef7;
   border: 1px solid rgba(203, 213, 225, 0.7);
